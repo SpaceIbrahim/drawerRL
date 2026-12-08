@@ -25,15 +25,12 @@ runs/
 | Action | Residual: scripted base controller (`drawer_rl/base_controller.py`) + 0.5 × the policy's output |
 | Training | SAC (Stable-Baselines3), 6 h on one laptop GPU; `configs/train.yaml` |
 | Simulation | 93.0 % on 500 unseen drawers (the base controller alone: 93.4 %), with slightly gentler contacts |
-| Real arm | 13/13 full openings on 2026-11-25 (drawer from 20° right to 19° left), see [docs/lab_setup_runbook.md](../docs/lab_setup_runbook.md) |
-
-The real runs used the **best** checkpoint (`--which best`, the default of `drawer_deploy`).
+| Real arm | 13/13 full openings on 2026-11-25 (drawer from 20° right to 19° left), with the **best** checkpoint |
 
 Run it:
 
 ```bash
-.venv/bin/python scripts/try_placement.py runs/sac_v10 --which best              # simulation, interactive
-python scripts/real/run_real.py --agent runs/sac_v10 --stage full --speed-scale 1.0   # real arm (see the runbook)
+.venv/bin/python scripts/evaluate.py runs/sac_v10 --which best --viewer
 ```
 
 The current `configs/` are the same as `sac_v10/configs/`, so `scripts/train.py --name my_run` retrains v10.

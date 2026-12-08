@@ -17,9 +17,9 @@ how its actions move the arm, and how each step is scored.
 | [`controller.py`](#controllerpy) | Controller | Turns the policy's 5 action numbers into joint motion, within the real arm's limits |
 | [`rewards.py`](#rewardspy) | Reward | Scores every step: reach, grasp, pull, minus penalties |
 | [`kinematics.py`](#kinematicspy) | Maths | Rotation helpers and inverse kinematics |
-| `placement.py` | **v9 placements** | The drawer anywhere on the table: (bearing, distance, yaw, height) ↔ cabinet pose, the arm map, table fit, sampling (see [docs/v9_generalisation.md](../docs/v9_generalisation.md)) |
+| `placement.py` | **v9 placements** | The drawer anywhere on the table: (bearing, distance, yaw, height) ↔ cabinet pose, the arm map, table fit, sampling |
 | `schedules.py` | Time-capped training | Wall-clock time budget and schedules over the fraction of it used |
-| `base_controller.py` | **v9d base controller** | The scripted reach → insert → grasp → pull, reading only the policy's state dict; the residual policy corrects it (see [docs/v9d.md](../docs/v9d.md)) |
+| `base_controller.py` | **v9d base controller** | The scripted reach → insert → grasp → pull, reading only the policy's state dict; the residual policy corrects it |
 | `sac_variants.py` | **v9d SAC** | SAC without the entropy term in the critic target, critic warm-up, entropy-coefficient cap, pull toward zero residual |
 | `demos.py` | v9c demonstrations | Records scripted episodes and mixes them into SAC batches |
 | [`placement_map.py`](#placement_mappy) | Placement map (v6-v8) | Which drawer positions around one spot the arm can open; sampling only those |
@@ -108,7 +108,7 @@ Stable-Baselines3 only ever calls `reset()` and `step()`; everything else is hid
   "hidden".
 * Joint and gripper readings get small encoder-like noise.
 * **`build_observation()`** flattens everything into one list of numbers. It's a separate, public function on
-  purpose: on the real robot, `drawer_vision/bridge/observation.py` calls **the same function** with real sensor and
+  purpose: on the real robot, the deploy code (not in this repository) calls **the same function** with real sensor and
   camera data, so the policy gets its inputs in exactly the format it was trained on.
 
 ### Other methods
@@ -168,7 +168,7 @@ handle position when closed and the opening direction.
 ## `controller.py`
 
 `DeltaController` turns the policy's action into arm motion. **The same class is used in simulation and on the real
-robot** (`drawer_deploy/`), so actions mean exactly the same thing in both.
+robot** (by the deploy code, not in this repository), so actions mean exactly the same thing in both.
 
 **The action:** `[dx, dy, dz, yaw, gripper]`, each in −1…1:
 * `dx, dy, dz` × 1.25 cm: move the gripper target;
@@ -276,8 +276,8 @@ the drawer. It's saved as `configs/placement_map.yaml`.
    controller workspace.
 6. **Dynamics** (optional): a scripted grasp-and-pull (`scripted.py`) really opens the drawer in full physics.
 
-`sweep()` and `feasible_interval()` check a line of distances. `scripts/check_reachability.py` uses all of this to
-draw the feasible band and build the placement map.
+`sweep()` and `feasible_interval()` check a line of distances. `scripts/build_placement_map.py` uses these checks to
+build the arm map.
 
 ---
 

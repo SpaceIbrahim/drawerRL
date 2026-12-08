@@ -1,10 +1,6 @@
 # `scripts/`: command-line tools
 
 The entry points of the project: build and look at the world, train a policy, and watch or measure a trained one.
-
-> [!TIP]
-> Full commands and every option for each script are in **[Running_scripts.md](Running_scripts.md)**.
-
 Run everything from the project root with the project's Python, e.g.:
 
 ```bash
@@ -17,19 +13,14 @@ Run everything from the project root with the project's Python, e.g.:
 |---|---|---|
 | [`build_scene.py`](#build_scenepy) | Look at the simulated world | `scripts/build_scene.py --view` |
 | [`scripted_demo.py`](#scripted_demopy) | Watch a hand-written grasp-and-pull (no AI) | `scripts/scripted_demo.py --viewer` |
-| `build_placement_map.py` | **v9:** rebuild the arm map + table guide after a setup change (3 min) | `scripts/build_placement_map.py` |
-| `make_demos.py` | **v9c:** record scripted demonstrations for training (~1 min) | `scripts/make_demos.py` |
-| `eval_placements.py` | **v9:** success by drawer placement (distance, yaw, height, bearing) over many episodes; **v10:** `--base` runs the base controller alone, `--compare` pairs two evaluations drawer by drawer, contact peaks | `scripts/eval_placements.py runs/<run>` |
-| `try_placement.py` | Move the drawer with sliders and watch the policy (or the base controller alone) try to open it, in the MuJoCo viewer | `scripts/try_placement.py` (default `runs/sac_v9d`; `--live`: current configs, base controller only) |
-| [`check_reachability.py`](#check_reachabilitypy) | v6-v8: rebuild the distance × yaw placement map | `scripts/check_reachability.py --map` |
-| [`train.py`](#trainpy) | Train a policy (v9: one run capped at 12 h, `--resume` continues the budget) | `scripts/train.py --name my_run` |
+| [`build_placement_map.py`](#build_placement_mappy) | Rebuild the arm map after a setup change (3 min) | `scripts/build_placement_map.py` |
+| [`train.py`](#trainpy) | Train a policy (one run capped at 6 h, `--resume` continues the budget) | `scripts/train.py --name my_run` |
 | [`evaluate.py`](#evaluatepy) | Run a trained policy, watch it, count successes | `scripts/evaluate.py runs/<run> --which best --viewer` |
-| [`Running_scripts.md`](Running_scripts.md) | Detailed usage of every script | |
 
 ```mermaid
 flowchart LR
     B[build_scene.py<br/>look at the world] --> S[scripted_demo.py<br/>task is possible?]
-    S --> C[check_reachability.py --map<br/>only after setup changes]
+    S --> C[build_placement_map.py<br/>only after setup changes]
     C --> T[train.py<br/>train a policy]
     T --> E[evaluate.py<br/>watch + measure it]
 ```
@@ -62,16 +53,12 @@ every 10 steps, then the final result.
 **Use it** as a physics sanity check. If this succeeds, the simulation allows the task, so a policy that fails has
 a learning problem, not a broken world.
 
-## `check_reachability.py`
+## `build_placement_map.py`
 
 Finds where the drawer can be placed so the arm can still **physically** open it, using
-[`drawer_rl/reachability.py`](../drawer_rl/README.md#reachabilitypy): inverse kinematics along the whole pull,
-joint-limit margins, singularities, collisions, table fit, and a real simulated pull.
-
-* `--map` **rebuilds `configs/placement_map.yaml`** (distance × rotation grid). Required after changing the table,
-  mount, drawer, start pose or controller limits, or training refuses to start. Slow: every cell gets a physics test.
-* Without `--map`: sweeps distance only and plots the feasible band.
-* `--verify-range XMIN XMAX`: checks a planned training range.
+[`drawer_rl/reachability.py`](../drawer_rl/README.md#reachabilitypy), and writes `configs/arm_map.yaml`
+(handle distance × drawer yaw × height). Required after changing the table, mount, drawer, start pose or controller
+limits, or training refuses to start. Takes about 3 minutes.
 
 ## `train.py`
 
@@ -79,7 +66,7 @@ joint-limit margins, singularities, collisions, table fit, and a real simulated 
 copies of the environment.
 
 ```bash
-.venv/bin/python scripts/train.py --name sac_real_v8
+.venv/bin/python scripts/train.py --name my_run
 ```
 
 It writes `runs/<name>/`:
@@ -107,15 +94,10 @@ and opening per episode, then the success rate.
 * `--video file.mp4`: save the first 3 episodes;
 * `--episodes N`, `--stochastic`, `--set ...`.
 
-The included v7 policy runs in its older world, so it needs two overrides:
+Watch the included v10 policy:
 
 ```bash
-.venv/bin/python scripts/evaluate.py runs/sac_audit_fix_v7 --which best --viewer \
-  --set task.randomization.placement_map=configs/placement_map_v6.yaml task.randomization.validate_reachability=false
+.venv/bin/python scripts/evaluate.py runs/sac_v10 --which best --viewer
 ```
 
 `evaluate.py` imports the algorithm list from `train.py`, so the two files belong together.
-
-## `Running_scripts.md`
-
-The detailed usage guide: every command, every option and the typical order of use.
