@@ -1,0 +1,131 @@
+# =============================================================================
+# Run-time vision pipeline settings.
+# =============================================================================
+calibration_dir: calibration
+extrinsics_file: calibration/extrinsics.yaml     # T_base_camera
+scene_state_file: calibration/scene_state.yaml   # closed-drawer reference etc.
+
+# fixed            : use extrinsics_file only
+# live_base_marker : if a base marker is visible, re-estimate T_base_camera every
+#                    frame (robust to the camera stand being bumped), else fall back
+extrinsics_mode: fixed
+
+# v9: how the drawer state is estimated
+#   scene_model : the cabinet pose is measured ONCE (setup_scene.py: many frames, every tag corner at once, upright,
+#                 plus the depth plane of the drawer front); at run time only the opening is tracked -- a 1-D fit of the
+#                 drawer-tag corners plus the depth plane, in a Kalman filter.  The handle can then only move along
+#                 the drawer axis, as the real one does.  (drawer_vision/estimation/scene_model.py)
+#   tags        : v8 -- a 6-DoF pose per tag per frame, averaged (jittery when tags are small / far / oblique)
+#   scene_model_gripper : 2026-11-29, scene_model PLUS the gripper tag (id 20) in the runs: the camera sees the tag and
+#                 the drawer face in the same image, the arm knows where the tag is, so the camera's error next to the
+#                 handle is measured and removed from the handle estimate (see gripper_tag below).  Opt-in:
+#                 run_real.py --vision-set pipeline.estimator=scene_model_gripper
+estimator: scene_model
+
+# Correction of the calibrated camera POSITION in the robot base frame (m); null = none.  2026-12-01: with the 09:19
+# hand-eye calibration the camera put the drawer 26.5 mm too far along the drawer axis (arm at a known pose, fingertips
+# 10 mm from the face by ruler; tape agreed: handle 61-62 cm, camera 63.9 cm).  The vector is 26.5 mm along that axis,
+# toward the robot.  It only applies to the calibration named in extrinsics_offset_for; after a new calibration the
+# run refuses to start until it is re-measured or set to null.  setup_scene.py must be re-run after changing it.
+extrinsics_offset_m: [-0.0262, 0.0043, -0.014]   # z: handle bar 37 cm above the table by ruler, camera said 38.4
+extrinsics_offset_for: '2026-12-01T09:19:37'
+
+scene_model:
+  use_depth: true            # ZED depth: the drawer-front plane (yaw of the cabinet while recording; the opening at
+                             #   run time, also while the gripper hides the tags).  Needs camera.yaml zed.depth_mode
+  sigma_px: 0.5              # corner noise assumed (px)
+  max_rms_px: 2.5            # drawer tags fitting the cabinet model worse than this are rejected ...
+  max_rms_drawer_px: 5.0     # 2026-11-25: ... except that the drawer tags still MEASURE the opening up to this misfit
+                             #   (a drawer pulled out sits ~0.7-0.9 deg twisted in its runners: 3.4 px at 10 cm, opening
+                             #   still right), and a drawer-tag misfit only means "cabinet moved" when no cabinet tag
+                             #   (6/7) is visible to check it
+  moved_frames: 5            # ... and this many such frames in a row = "the cabinet moved" (state invalid -> the
+                             #   deploy loop holds, then aborts)
+  tag_sigma_m: 0.0015        # opening noise of one tag fit (m)
+  depth_sigma_floor_m: 0.004 # the depth opening is never trusted better than this (smooth ZED errors)
+  accel_sigma: 2.0           # m/s^2, how fast the opening may change speed in the filter
+  gate_sigma: 4.0            # measurements further than this many sigma from the prediction are outliers ...
+  jump_confirm_frames: 3     # ... unless this many agree (the drawer really moved)
+  max_extrapolate_s: 0.1     # the estimate is predicted to "now" by at most this (camera latency)
+  depth_scale_correction: true  # measure the depth map's scale error on the closed drawer (setup_scene.py) and undo it
+                             #   (real ZED depth reads 2-3 % short; a fixed offset alone left openings 2-4 mm short)
+  depth_window_m: 0.04       # a depth reading must lie within this of the tracked opening (else: the arm, ignored)
+
+# Gripper tag in the runs (estimator scene_model_gripper only; estimation/gripper_tag.py).  Tag 20 must stay on the
+# gripper where it was calibrated; its offset on the hand comes from scripts/vision/fit_gripper_tag.py (re-run after
+# every hand-eye calibration: run_real.py refuses an offset fitted with another calibration).
+gripper_tag:
+  offset_file: calibration/gripper_tag.yaml
+  correct: axis              # axis: only the distance to the drawer face (along the drawer axis) is corrected
+                             # full: the whole 3-D gap   off: measure and log only, change nothing
+  max_range_m: 0.30          # use the tag only while it is this close to the handle (the camera's error is local)
+  max_speed_mps: 0.10        # ... and the hand slower than this (an arm pose a few ms off the image = a fake gap)
+  max_gap_m: 0.04            # a camera-vs-arm gap larger than this is a bad detection, not calibration error
+  max_rot_deg: 20            # the seen tag orientation must agree with the arm's (rejects flipped PnP solutions)
+  window: 15                 # the correction is the median over the last this-many usable frames ...
+  min_samples: 5             # ... and is applied only after this many
+  max_correction_m: 0.02     # the handle estimate is never moved more than this
+
+# Latency (audit C3: ~250 ms image -> command on 2026-11-19; training covers 0-100 ms).  Every estimate is stamped with
+# its image's capture time; the deploy loop predicts it forward to the control time along the drawer axis at the
+# filtered opening rate.  Run logs carry drawer_age / drawer_predicted per tick and a vision_latency report.
+latency:
+  predict: true
+  max_predict_s: 0.3           # never predict further than this (a longer gap is reported as age, not hidden)
+
+# Arm masking (audit H4): the deploy loop passes the arm's link boxes (kinematic twin); their pixels are left out of the
+# depth fit, and drawer tags with a corner under the arm are left out of the tag fit.
+occlusion:
+  enabled: true
+  dilate_px: 8
+  min_visible_face: 0.2        # depth opening only if >= this share of the drawer front's pixels is not under the arm
+
+# Search for tags only in a window around where the cabinet reference and the tracked opening put them (HD1080 full
+# frames cost most of the detection time); the whole image is searched every full_frame_every frames and whenever the
+# window loses every tag.  scene_model estimator only.
+roi:
+  enabled: true
+  margin_px: 40
+  opening_margin_m: 0.06       # the window covers the drawer tags this far either side of the tracked opening
+  full_frame_every: 15
+
+# Calibration / scene provenance (audit C4).  Every run log stores which calibration and reference it used (hashes,
+# dates); scripts/real/run_real.py refuses to start on these problems:
+provenance:
+  enforce: true                          # false: report the problems as warnings only
+  require_depth_match: true              # calibration tag poses depth-corrected exactly when run time does it
+  require_scene_matches_extrinsics: true # the closed-drawer reference was recorded with the current calibration
+  max_scene_age_h: 12                    # re-record the reference each session (the cabinet slides)
+
+pose:
+  method: IPPE_SQUARE          # planar square PnP; returns both ambiguous solutions
+  ambiguity_ratio: 0.6         # reject if err_best / err_second > this and no prior to disambiguate
+  use_depth_refinement: false  # ZED only: correct tag distance with the depth map. OFF since 2026-11-19: the
+                               # opening check matched a ruler to <= 0.8 mm without it, 3-4 mm low with it
+  depth_patch_shrink: 0.7      # use the inner 70% of the tag area for depth
+
+quality:                       # detections failing these are dropped (with a reason)
+  max_reprojection_px: 2.0
+  min_side_px: 25              # tag must be at least this many pixels wide
+  max_view_angle_deg: 70       # angle between the tag normal and the camera ray
+  max_distance_m: 3.0
+
+filter:
+  type: ema                    # none | ema
+  alpha_pos: 0.4               # smoothing for positions (1 = no smoothing)
+  alpha_axis: 0.2
+  max_jump_m: 0.05             # bigger jumps are treated as outliers ...
+  jump_confirm_frames: 3       # ... unless they persist this many frames
+  stale_after_s: 0.5           # state marked invalid if no good detection this long
+
+opening:
+  # cabinet_tag : opening = drawer tag displacement relative to the cabinet tag
+  # reference   : relative to the closed pose recorded by setup_scene.py
+  # auto        : cabinet_tag if visible, else reference
+  method: auto
+  clip: [-0.01, 0.35]
+
+display:
+  axis_length_m: 0.05
+  show_base_frame: true
+  show_quality_text: true

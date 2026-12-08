@@ -1,0 +1,77 @@
+# Python environment and caches
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.bak*
+
+# Archives, PDFs and local-only material
+/*.zip
+*.pdf
+generated/
+archive/
+printables/
+recordings/
+logs/
+*.log
+
+# Training runs: only the v10 policy (best model + configs) is in the repository
+runs/*
+!runs/README.md
+!runs/sac_v10/
+runs/sac_v10/*
+!runs/sac_v10/best/
+!runs/sac_v10/configs/
+
+# Calibration: only the lab's camera pose and the hand-eye pose lists (everything else is recorded per session)
+calibration/*
+!calibration/extrinsics.yaml
+!calibration/gripper_tag.yaml
+!calibration/hand_eye_poses/
+
+# Docs: only the current ones
+docs/*
+!docs/lab_setup_runbook.md
+!docs/v10.md
+!docs/vision_pipeline.md
+!docs/media/
+docs/media/*
+!docs/media/v10_arm_map.png
+!docs/media/v10_table_guide.png
+
+# The partner's fork and lab result dumps are not part of this repository
+drawer_partner/
+drawer_deploy/partner.py
+scripts/real/run_partner.py
+drawer_vision/bridge/
+sim2real/lab_results/
+sim2real/logs/
+sim2real/LAB_CHECKLIST.md
+sim2real/STANDALONE_README.md
+tests/test_partner_deploy.py
+
+# scripts/: research / one-off tools that aren't part of the train-and-run workflow
+scripts/audit_policy.py
+scripts/eval_distance.py
+scripts/export_sim2real_repo.sh
+scripts/make_media.py
+scripts/policy_report.py
+scripts/render_real_table.py
+scripts/vision/eval_vision_sim.py
+scripts/vision/render_setup_guide.py
+scripts/vision/zed2_test.py
+scripts/vision/zed_stream_test.py
+
+# Old configurations (v6-v9 are in the git history)
+configs/v8/
+configs/vision/v8/
+configs/placement_map*.yaml
+configs/partner_*.yaml
+model/drawer/
+tests/test_v8_model.py
+tests/v8cfg.py
+tests/test_rewards.py
+tests/test_reachability.py
+tests/test_deploy_rehearsal.py
+tests/vision/test_end_to_end_sim.py

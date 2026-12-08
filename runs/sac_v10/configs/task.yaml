@@ -1,0 +1,260 @@
+control:
+  frequency_hz: 20
+  mode: ee_delta
+  ee_max_step: 0.0125
+  ee_target_lead_steps: 1.5
+  ee_rotation_actions: yaw
+  ee_max_rot_step: 0.05
+  ee_max_yaw_deg: 45.0
+  joint_max_speed:
+  - 1.0
+  - 1.0
+  - 1.0
+  - 1.0
+  - 1.0
+  - 1.57
+  actuation: velocity
+  velocity_kp: 2.0
+  joint_max_accel:
+  - 1.0
+  - 0.5
+  - 0.4
+  - 1.0
+  - 10.0
+  - 10.0
+  servo_max_lag: 0.15
+  servo_lead_margin: 0.02
+  cap_tcp_speed: true
+  grasp_compliance:
+    enabled: true
+    max_gripper_open: 0.2
+    max_dist_m: 0.02
+    bar_half_length_m: 0.0405
+    measured_inputs: true
+  approach_guard:
+    enabled: false
+    v_contact: 0.04
+    a_brake: 0.08
+    d_contact: 0.015
+  torque_reflex:
+    enabled: true
+    relax_fraction: 0.85
+  joint_guard:
+    enabled: true
+    start_deg: 12.0
+    stop_deg: 7.0
+  joint_max_step: 0.05
+  ik_damping: 0.05
+  ik_rot_weight: 0.5
+  target_orientation:
+    approach:
+    - 1.0
+    - 0.0
+    - 0.0
+    finger:
+    - 0.0
+    - 0.0
+    - 1.0
+  gripper_max_speed: 0.47
+  gripper_mode: continuous
+  workspace:
+    low:
+    - 0.15
+    - -0.35
+    - 0.05
+    high:
+    - 0.85
+    - 0.35
+    - 0.6
+episode:
+  max_steps: 450
+  success_opening: 0.15
+  success_hold_steps: 5
+  success_requires_grasp: true
+  terminate_on_success: false
+  torque_abort:
+    enabled: false
+    fraction: 0.98
+    seconds: 1.0
+  joint_margin_abort_deg: 5.0
+  abort_penalty: 250.0
+residual:
+  enabled: true
+  scale: 0.5
+  base:
+    keep_direction: true
+    grasp_depth_m: 0.0
+    pull_brake_m: 0.05
+    approach_brake_m: 0.25
+    approach_timeout: 140
+observation:
+  include:
+  - joint_pos
+  - joint_vel
+  - gripper_pos
+  - tcp_pos
+  - tcp_rot6d
+  - handle_pos
+  - handle_to_tcp
+  - drawer_axis
+  - drawer_opening
+  - target_lead
+  - target_yaw
+  - handle_in_tcp
+  - axis_in_tcp
+  - last_action
+  - base_action
+  - base_phase
+  noise:
+    joint_pos: 0.002
+    joint_vel: 0.02
+    gripper_pos: 0.03
+    tcp_pos: 0.001
+    handle_pos: 0.003
+    drawer_opening: 0.002
+    drawer_axis: 0.02
+reward:
+  weights:
+    reach: 1.0
+    align: 0.5
+    grasp: 4.0
+    open: 6.0
+    open_progress: 30.0
+    success: 10.0
+    off_axis: 1.0
+    collision: 2.0
+    finger_contact: 0.5
+    drawer_speed: 5.0
+    handle_side_force: 3.0
+    torque_saturation: 0.0
+    impact: 1.0
+    joint_limit: 1.0
+    action: 0.01
+    action_rate: 0.02
+    joint_vel: 0.001
+    grasp_progress: 10.0
+    joint_guard: 0.5
+  reach_scale: 10.0
+  align_power: 8
+  grasp_requires_both_fingers: true
+  grasp_max_gripper_open: 0.6
+  open_requires_grasp: true
+  max_drawer_speed: 0.25
+  handle_side_force_free_N: 5.0
+  handle_side_force_scale_N: 10.0
+  torque_free_fraction: 0.85
+  impact_free_N: 20.0
+  impact_scale_N: 20.0
+  joint_limit_free_deg: 10.0
+  penalty_soft_cap: 2.0
+  penalty_total_cap: 2.5
+  closing_penalty_scale: 0.3
+  shaping_gamma: 0.99
+randomization:
+  placement:
+    mode: table
+    arm_map: runs/sac_v10/configs/arm_map.yaml
+    erode: 1
+    min_joint_margin_deg: 10.0
+    r:
+    - 0.55
+    - 0.7
+    delta_deg:
+    - -30.0
+    - 30.0
+    dz:
+    - -0.02
+    - 0.02
+    lateral_m: 0.2
+    theta_deg:
+    - -25.0
+    - 25.0
+    joint1_margin_deg: 10.0
+    require_table_fit: false
+    theta_noise_deg: 3.0
+    balance:
+      r_edges:
+      - 0.55
+      - 0.6
+      - 0.65
+      - 0.7
+      delta_edges:
+      - -30.0
+      - -15.0
+      - 0.0
+      - 15.0
+      - 30.0
+  start_mode: fixed
+  pregrasp:
+    dist_m:
+    - 0.04
+    - 0.1
+    jitter_m: 0.015
+    yaw_noise_deg: 4.0
+    deploy_dist_m: 0.07
+  handle_geometry:
+    length:
+    - 0.1
+    - 0.17
+    bar_diameter:
+    - 0.009
+    - 0.014
+    clearance:
+    - 0.017
+    - 0.025
+  drawer_xy:
+  - 0.02
+  - 0.02
+  drawer_offset_x:
+  - -0.06
+  - 0.09
+  drawer_offset_y:
+  - -0.02
+  - 0.02
+  validate_reachability: true
+  drawer_z: 0.01
+  drawer_yaw_deg: 0.0
+  drawer_yaw_range_deg:
+  - -15.0
+  - 15.0
+  placement_map: null
+  placement_map_erode: 1
+  slide_damping_scale:
+  - 0.5
+  - 2.5
+  slide_friction_scale:
+  - 0.6
+  - 10.0
+  side_load_friction:
+  - 0.1
+  - 0.4
+  drawer_mass_scale:
+  - 0.7
+  - 1.5
+  handle_friction_scale:
+  - 0.8
+  - 1.2
+  actuator_kp_scale:
+  - 0.8
+  - 1.2
+  initial_opening:
+  - 0.0
+  - 0.02
+  action_delay_steps:
+  - 0
+  - 2
+  gripper_force_scale:
+  - 0.9
+  - 1.2
+  gripper_obs_offset:
+  - 0.0
+  - 0.09
+  handle_obs_bias_m: 0.006
+  vision_yaw_bias_deg: 1.5
+  vision_delay_steps:
+  - 0
+  - 6
+  vision_dropout_prob: 0.02
+  vision_dropout_steps:
+  - 2
+  - 6

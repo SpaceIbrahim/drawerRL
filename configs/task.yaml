@@ -1,0 +1,365 @@
+# =============================================================================
+# RL task definition: control, observations, reward, termination, randomisation.
+# v9 (2026-11-19): the drawer can stand anywhere on the table the arm can open it, facing the robot, at any height
+# within +/-4 cm.  The policy works in a TASK frame turned toward the drawer's bearing (drawer_rl/placement.py).
+# The v8 settings are in configs/v8/task.yaml.
+# =============================================================================
+
+control:
+  frequency_hz: 20          # policy rate (real robot should run the policy at this rate)
+  # Action modes:
+  #   ee_delta    : [dx, dy, dz, (droll, dpitch, dyaw), gripper] Cartesian TCP deltas
+  #                 -> maps directly onto Kinova Kortex twist / cartesian commands
+  #   joint_delta : [dq1..dq6, gripper] joint position deltas
+  mode: ee_delta
+  ee_max_step: 0.0125       # m per control step (0.0125 m @ 20 Hz = 0.25 m/s = the real Gen3 Lite's max
+                            #   Cartesian speed; was 0.015 = 0.30 m/s, faster than the real arm -- audit)
+  ee_target_lead_steps: 1.5 # how far (in max steps) the TCP target may lead the real TCP; small = arm
+                            #   stops when the policy says stop (3.0 caused grasps to be torn loose)
+  # false: TCP orientation held at target_orientation | yaw: the policy may turn the gripper
+  # left/right about the vertical axis (stays level) -- needed once the drawer can be rotated
+  # | true: full 3-D rotation
+  ee_rotation_actions: yaw
+  ee_max_rot_step: 0.05     # rad per step (~57 deg/s at 20 Hz)
+  ee_max_yaw_deg: 45.0      # yaw limit relative to the task frame's target_orientation.  v9: 30 -> 45, the drawer may
+                            #   be turned up to 30 deg from facing the robot (v8: the yaw was relative to the base x axis)
+  # Per-joint speed cap (rad/s).  Kinova's own files give 1.6 rad/s as the joint limit (URDF; 3.2 for
+  # joint 6) and 0.5 rad/s as the MoveIt planning limit.  0.8 stays well inside the hardware limit.
+  # Needed because the level-gripper pose is close to a wrist singularity: without a cap the
+  # simulated wrist joints 4 and 6 were asked for 2.5-5 rad/s, which the real arm cannot do.
+  # v8: joint 6 may turn at 1.57 rad/s (90 deg/s), the real arm's soft limit; joints 1-5 at 1.0 like the real arm
+  joint_max_speed: [1.0, 1.0, 1.0, 1.0, 1.0, 1.57]
+  # ---- v8: actuation model matched to the real Gen3 Lite (lab 2026-11-17, docs/lab_results_2026-11-17.md) ----
+  # velocity: the controller commands JOINT SPEEDS (feedforward + velocity_kp x target lead), limited in speed
+  #   and acceleration like Kortex; the sim integrates them into the servo target.  Validated on the real arm
+  #   (0.1-0.3 deg from sim).  position: the v1-v7 behaviour (joint target q + dq).
+  actuation: velocity
+  velocity_kp: 2.0          # 1/s, feedback on the TCP target lead (the value validated on the real arm)
+  # Kortex hard joint acceleration limits (rad/s^2) = 57.3, 28.6, 22.9, 57.3, 573, 573 deg/s^2.
+  # The v7 policy used 5-6x more on joints 2-3 than the real arm can do.
+  joint_max_accel: [1.0, 0.5, 0.4, 1.0, 10.0, 10.0]
+  servo_max_lag: 0.15       # rad, how far the integrated servo target may run ahead of a blocked joint
+                            #   (> the natural servo lag at top speed, ~0.1 rad = tau 0.1 s x 1 rad/s)
+  # Actuator fix (2026-11-18, docs/v8_actuator_fix.md): the servo target stays within this margin of where a joint
+  # moving at its COMMANDED speed would be (q + servo_tau x v).  Without it a target up to servo_max_lag ahead of a
+  # blocked joint snapped the joint at 5-15x its commanded speed on release (TCP spikes 0.8-1.2 m/s, joints driven
+  # to their limits).  0.02 rad keeps the replay of the real lab logs at 0.165 deg RMS (was 0.169).
+  servo_lead_margin: 0.02
+  cap_tcp_speed: true       # commanded joint speeds never move the TCP faster than ee_max_step / dt (0.25 m/s)
+  # Grasp compliance (2026-11-18, docs/v8_grasp_compliance.md): while the gripper is closed on the handle the arm is
+  # soft ACROSS the drawer axis -- motion only along the axis, no yaw drive, and the lead / servo push across the axis
+  # (and into the drawer) is released every step.  Wedging the handle sideways becomes physically impossible, in
+  # training and in the deploy loop (same rule).  Engages only when the bar is really in the hand.
+  grasp_compliance:
+    enabled: true
+    max_gripper_open: 0.2   # gripper this closed or more (fingers on the 1.1 cm bar read ~0.08)
+    max_dist_m: 0.04        # and the TCP within 4 cm of the handle BAR.  v11: 2 -> 4 cm = deploy.yaml
+                            #   control.compliance_max_dist_m (real camera lag + finger flex read the held bar 2-3.6 cm away)
+    # graspable half-length of the bar: half the 10.5 cm handle minus the 1.1 cm post and 1 mm (0.0525 - 0.012).
+    # Measuring to the centre left compliance off for grasps ~2 cm along the bar: 20 % of held steps, 30 N side
+    # load, 78 % of them torque-saturated (docs/v8_torque_saturation.md).
+    # v9: in training this follows the episode's (randomised) handle; on the real arm it is this value, so SET IT
+    # FROM THE MEASURED HANDLE: bar length / 2 - bar diameter - 0.001 (a 15.5 cm bar of 1.1 cm: 0.0655).
+    bar_half_length_m: 0.0405
+    measured_inputs: true   # engage on the camera-model handle / axis estimate, like the deploy loop
+  # Approach guard: brake near the handle bar while the gripper is not yet closed (DeltaController.approach_speed_limit).  The TCP
+  # speed is capped at sqrt(v_contact^2 + 2 a_brake (d - d_contact)) for TCP-to-bar distance d (camera estimate):
+  # 4 cm/s at 1.5 cm, 8.5 cm/s at 5 cm, 12 cm/s at 10 cm.  a_brake stays below what the joint acceleration limits
+  # can decelerate the hand by (~0.15 m/s^2), so the accel-limited command can follow the envelope.
+  # OFF (2026-11-18): it removed v8d's first-contact torque aborts (6 -> 0 in 150) but v8d had learned to close the
+  # gripper in flight, timed to its faster approach; braked, the fingers shut before the bar was between them, and two
+  # fine-tunes (v8f, v8h) degraded instead of relearning the timing (docs/v8_torque_saturation.md).
+  approach_guard:
+    enabled: false
+    v_contact: 0.04
+    a_brake: 0.08
+    d_contact: 0.015
+  # v11: the deploy push guard in training too (controller.push_guard; same values as deploy.yaml push_guard).  The
+  # scripted base drove into the drawer face before 96-100 % of grasps without it (median ~125 N); with it, none
+  # (docs/v11.md).  Applied to the composed action (base + residual), so the policy cannot override it.
+  push_guard:
+    enabled: true
+    near_m: 0.03
+    stop_depth_m: 0.015   # deploy uses 6 mm since 2026-12-01 (the real grasp); 6 mm here makes the simulated hand hit the
+                          #   face (52 N, tests/test_v11.py): the sim's hand/handle geometry differs from the real one by
+                          #   ~1 cm -- resolve before v12 (docs/lab_procedure.md section 9)
+    ramp_m: 0.015
+    brake_a: 0.03
+  # Torque reflex: the deploy safety layer's RELAX rule (deploy.yaml safety.torque_relax_fraction) in training too.
+  # A joint at 85 % of its torque limit -> stop pushing: target pulled back onto the hand, only the pull along the
+  # drawer axis kept.  The policy now trains with the reflex the real-arm loop applies.
+  torque_reflex:
+    enabled: true
+    relax_fraction: 0.85
+  # v9d joint guard (drawer_rl/controller.py joint_guard, training AND deploy loop): no joint motion toward a limit
+  # closer than start_deg, none at all at stop_deg (above deploy.yaml joint_margin_stop_deg 5).  sac_v9c drove the
+  # elbow into the joint-limit abort on purpose (docs/v9c_research.md); with the guard there is nothing to drive into.
+  joint_guard:
+    enabled: true
+    start_deg: 12.0
+    stop_deg: 7.0
+  joint_max_step: 0.05      # rad per step (joint_delta mode)
+  ik_damping: 0.05          # damped-least-squares damping for ee_delta IK
+  ik_rot_weight: 0.5        # how strongly orientation error is corrected
+  # Target TCP orientation, expressed by where the approach/finger axes point in
+  # the robot base frame.  Default: point at the drawer, fingers close vertically
+  # (one finger above the bar, one below).
+  target_orientation:
+    approach: [1.0, 0.0, 0.0]
+    finger: [0.0, 0.0, 1.0]
+  gripper_max_speed: 0.47   # fraction of the full stroke per second.  v8: the real gripper took 2.0-2.25 s
+                            #   to close or open (7 moves, lab 2026-11-17); was 1.5 (0.67 s).  Instant
+                            #   closing knocked the hand off the handle.
+  gripper_mode: continuous  # continuous: action in [-1,1] -> [closed, open] | binary
+  # TCP target is clipped to this box (metres).  v9: in the TASK frame (x toward the drawer's bearing, z up from the
+  # robot base); the handle moves up to 9 cm sideways while a drawer turned 30 deg opens 18 cm.
+  # (v8, base frame: low [0.10, -0.50, 0.05], high [0.85, 0.35, 0.65])
+  workspace:
+    low:  [0.15, -0.35, 0.05]
+    high: [0.85,  0.35, 0.60]
+
+episode:
+  max_steps: 450            # 450 steps @ 20 Hz = 22.5 s.  v9d fix: 15 s cut off slow re-grasps and pulls (8 of
+                            #   v9d's 29 failures finished with 22.5 s, docs/v9d_next_steps.md).  300 (15 s) v8-v9d,
+                            #   200 (10 s) before v8; the real gripper takes 2.2 s and the joint acceleration limits
+                            #   slow the approach (scripted pull: median 8.4 s)
+  success_opening: 0.15     # m the drawer must be opened
+  success_hold_steps: 5     # must stay open for this many steps
+  success_requires_grasp: true  # only counts while the handle is grasped (the old policy "succeeded"
+                                #   by hooking the drawer edge)
+  # false: keep going after success so the policy is rewarded for HOLDING the drawer open.
+  # (true caused reward hacking: ending the episode cut off the per-step reward, so the
+  #  policy learned to hover around the threshold instead of finishing.)
+  terminate_on_success: false
+  # The deploy safety layer's torque ABORT (deploy.yaml safety.torque_abort_fraction / torque_abort_s) in training: a
+  # joint at its torque limit for this long ends the episode, as the deploy loop ends the attempt.  A success already
+  # latched stays a success (the deploy loop has declared it by then too).  v8d: 10 % of episodes would have aborted
+  # at the first handle contact, but training let them continue (docs/v8_torque_saturation.md).
+  # v10: OFF in training (the sim's torque limits are below the real arm's, audit 2026-11-23; with it on, 17 of 120
+  # base-controller attempts from Home ended here, without it 113 / 120 open).  The deploy loop keeps its own abort.
+  torque_abort:
+    enabled: false
+    fraction: 0.98
+    seconds: 1.0
+  # ... and its joint-limit abort (deploy.yaml safety.joint_margin_stop_deg): a joint within 5 deg of its limit ends
+  # the episode.  v8d over-pulled the drawer to 22-24 cm in ~4 % of rehearsal attempts and the deploy loop aborted.
+  joint_margin_abort_deg: 5.0
+  # v9b: paid once when either abort ends an attempt that has not succeeded.  runs/sac_v9 had none: once the contact
+  # penalties ramped up, ending a hard placement early cost less than trying, and the policy collapsed into 20-step
+  # episodes that drove a joint into its limit (eval success 50 % -> 0 %, docs/v9_generalisation.md).  Must exceed what
+  # the rest of an episode can cost: reward.penalty_total_cap / (1 - gamma).
+  # v9c: 400 -> 250 with the cap 4 -> 2.5 (sac_v9b stopped touching the handle once contact could cost that much).
+  # v9d: the invariant only holds without the entropy term in the critic target (train.yaml sac_options): with it,
+  # sac_v9c's critic charged ~2.4 more per step and the abort became the cheaper exit (docs/v9c_research.md).
+  abort_penalty: 250.0
+
+# v9d residual RL (drawer_rl/base_controller.py): the action sent to the controller is
+#   clip(base_action + scale * policy_action, -1, 1)
+# where the base is the scripted reach -> insert -> grasp -> pull controller reading the same camera-model state the
+# policy observes (77.5 % on its own over 200 test drawers).  The deploy PolicyAgent composes it the same way.
+residual:
+  enabled: true
+  scale: 0.5                # the policy can move the action by up to +/- 0.5 (of the full range) around the base
+  base:                     # ScriptedBase overrides (standoff_m, pull_speed, regrasp_dist_m, ...); defaults = scripted.py
+    keep_direction: true    # v10: long moves from the start pose go straight to the handle (not diagonal)
+    grasp_depth_m: 0.0      # v10: close on the bar's centre.  (-0.005, 5 mm in front, lowered the median contact peak
+                            #   but slipped more on heavy drawers, and the re-grasps made the worst hits harder: 86.5 % vs
+                            #   92 % on the training ranges below, 90th-percentile peak 198 vs 175 N; docs/v10.md)
+    pull_brake_m: 0.05      # v10: slow the pull over the last 5 cm (the lagging arm over-pulled 17 -> 22-25 cm)
+    approach_brake_m: 0.25  # v10: slow down within ~25 cm of the stand-off point (the lagging arm coasted into the bar)
+    approach_timeout: 140   # v10: steps (7 s) for the longer, braked approach from Home (v9d: 80 from pre-grasp)
+    pull_speed: 0.07        # v11: 0.10 -> 0.07 m/s (real pull torque median 79-90 %, peak 105 %; sim: median -10 %)
+    hold_extra_m: 0.015     # v11: pull to 15 + 1.5 = 16.5 cm (v10 0.02; the real arm overshot to ~20 cm)
+    # base alone on 120 v10 drawers from Kinova Home: 52.5 % -> 81 % with these three (docs/v10.md); with the
+    # training ranges below (grip, drawer friction, camera lag): 92 % of 200 drawers = where the policy starts
+
+observation:
+  # All positions are in the robot base frame.  On the real robot the drawer
+  # quantities come from the ZED 2 pipeline, the rest from Kortex feedback.
+  # target_lead / target_yaw are the controller's own state (how far its target is ahead of
+  # the hand, and the commanded gripper yaw).  Without them the policy could not tell that it
+  # was pushing against the handle (audit finding A10).
+  # v9: everything is expressed in the task frame (build_observation, state["task_yaw"]); joint 1 relative to it.
+  # handle_in_tcp / axis_in_tcp: the handle and the drawer axis as the gripper sees them (47-D in total).
+  include: [joint_pos, joint_vel, gripper_pos, tcp_pos, tcp_rot6d, handle_pos,
+            handle_to_tcp, drawer_axis, drawer_opening, target_lead, target_yaw, handle_in_tcp, axis_in_tcp,
+            last_action, base_action, base_phase]   # v9d: + the base controller's action and phase (56-D)
+  noise:                    # gaussian std added to each group (0 = off); ~ real sensor / vision noise
+    joint_pos: 0.002        # rad
+    joint_vel: 0.02         # rad/s
+    gripper_pos: 0.03       # real gripper feedback (motor %) is not the same scale as the sim finger joint
+    tcp_pos: 0.001          # m
+    handle_pos: 0.003       # m  (vision)
+    drawer_opening: 0.002   # m  (vision)
+    drawer_axis: 0.02       # ~1 deg of direction noise (vision)
+
+reward:
+  # r = sum(weight_i * term_i).  Set a weight to 0 to disable a term.
+  # See docs/training_issues.md for why each term / setting exists.
+  weights:
+    reach: 1.0              # 1 - tanh(reach_scale * |tcp - handle|)
+    align: 0.5              # gripper pointing straight into the (possibly rotated) drawer: cos(angle)^align_power
+    grasp: 4.0              # both fingers on the handle bar AND gripper closed.  v9c: 2 -> 4, more than
+                            #   reward.penalty_total_cap (2.5), so holding the handle always beats hovering next to
+                            #   it (reach + align, <= 1.5), whatever the contact penalties: sac_v9b learned to hover
+    open: 6.0               # (opening / success_opening) clipped to 1      -- only while grasping
+    open_progress: 30.0     # progress towards the target opening (capped)  -- only while grasping;
+                            #   closing the drawer is always penalised
+    success: 10.0           # per step with opening >= success_opening      -- only while grasping
+    off_axis: 1.0           # penalty: TCP speed perpendicular to the drawer axis while grasping (m/s)
+    collision: 2.0          # penalty: robot body (not fingers) touching cabinet / drawer / table
+    finger_contact: 0.5     # penalty: fingers touching anything except the handle (stops edge hooking)
+    drawer_speed: 5.0       # penalty: drawer speed above max_drawer_speed (m/s) -- no yanking
+    handle_side_force: 3.0  # penalty: handle load that is NOT a pull along the drawer axis (sideways, up/down
+                            #   or pushing the drawer shut), per 10 N above 5 N.  Audit: the v6 policy wedged
+                            #   the handle with ~33 N at full torque; weight 1.0 (v7) only got it down to 21 N
+    torque_saturation: 0.0  # penalty: per joint driven above 85 % of its torque limit.  v10: 0 (was 2.0) -- what
+                            #   matters is reaching the handle and not hitting things hard (impact), not torque
+    impact: 1.0             # v10 penalty: robot pressing on the cabinet / drawer front / table, per 20 N above 20 N
+                            #   (the fingertips hit the drawer front with 70-120 N while closing on the bar)
+    joint_limit: 1.0        # penalty: arm joint within joint_limit_free_deg of its limit (audit: a seed-1
+                            #   policy pushed joints up to 7.8 deg past their limits)
+    action: 0.01            # penalty: |action|^2
+    action_rate: 0.02       # penalty: |action - last_action|^2
+    joint_vel: 0.001        # penalty: |qdot|^2
+    grasp_progress: 10.0    # v9d: potential-based, gamma*phi' - phi with phi = bar between the pads x gripper closure;
+                            #   pays while the gripper closes on the bar (~40 steps that earned ~0, docs/v9c_research.md)
+    joint_guard: 0.5        # v9d: penalty per rad/s of joint speed the joint guard removed (control.joint_guard)
+    face_contact: 2.0       # v11: hand / fingers pressing on the cabinet, drawer front or table while not holding the
+                            #   handle, per face_contact_scale_N above face_contact_free_N
+    overpull: 2.0           # v11: drawer pulled past overpull_m, per overpull_scale_m
+  reach_scale: 10.0
+  align_power: 8
+  grasp_requires_both_fingers: true
+  grasp_max_gripper_open: 0.6   # gripper must be closed past this (0 = closed, 1 = open) to count as a grasp
+  open_requires_grasp: true     # opening rewards only count while grasping the handle
+  max_drawer_speed: 0.25        # m/s; faster drawer motion is penalised
+  handle_side_force_free_N: 5.0 # sideways/vertical handle load allowed without penalty
+  handle_side_force_scale_N: 10.0
+  torque_free_fraction: 0.85
+  impact_free_N: 20.0       # v10: contact force with the cabinet / drawer / table allowed without penalty
+  impact_scale_N: 20.0      #      ... then 1 per this many N (bounded by penalty_soft_cap)
+  face_contact_free_N: 5.0  # v11
+  face_contact_scale_N: 20.0
+  overpull_m: 0.18          # v11: real pulls reached ~20 cm and the retreat then folded the elbow to its limit
+  overpull_scale_m: 0.02
+  overpull_window_steps: 10  # v11: ... counted until 0.5 s after success (= deploy.yaml finish.success_hold_s), when the
+                            #   real arm lets go; afterwards the simulated hold only creeps the drawer open
+  joint_limit_free_deg: 10.0
+  # Contact penalties bounded per step with c * tanh(x / c) (v8 phase 2 onward; unbounded, a forceful opening scored
+  # below hovering and fine-tuning unlearned the task -- docs/v8_training_diagnosis.md)
+  penalty_soft_cap: 2.0
+  # v9b: ... and the weighted sum of ALL penalties per step, so the cost of continuing is bounded (see
+  # episode.abort_penalty).  Reaching / aligning earn up to ~1.5 per step, grasping + pulling ~10-20.
+  # v9c: 4 -> 2.5 (with abort_penalty 250 = 2.5 / (1 - gamma) and weights.grasp 4 > 2.5)
+  penalty_total_cap: 2.5
+  # v9d: contact penalties (side force, torque saturation, finger contact) x this while the bar is between the pads
+  # and the gripper is closing on it but has not grasped yet -- closing on the bar needs contact
+  closing_penalty_scale: 0.3
+  shaping_gamma: 0.99       # = SAC gamma, for grasp_progress
+
+randomization:
+  # ---------------------------------------------------------------------------------------------------------------
+  # v9 drawer placement: anywhere on the table where the arm can open it, facing the robot (drawer_rl/placement.py).
+  #   theta  bearing of the closed handle seen from the robot base (any; limited by the table and joint 1)
+  #   r      distance base axis -> closed handle centre
+  #   delta  drawer yaw relative to facing the robot base (0 = opens straight toward the base)
+  #   dz     cabinet height relative to standing on the table (the real handle was 1.5 cm lower than modelled and
+  #          that alone broke the v8 policy; +/-4 cm covers shims, a different table and measurement error)
+  # (r, delta, dz) are drawn uniformly over the SAFE cells of the arm map (scripts/build_placement_map.py), then a
+  # bearing where the cabinet stands on the table and joint 1 stays 10 deg inside its limits.
+  placement:
+    mode: table               # table: v9 | offset: v1-v8 (offsets around scene.drawer_placement, see below)
+    arm_map: configs/arm_map.yaml
+    erode: 1                  # cells of safety margin around infeasible (r, delta, dz)
+    # v9b: only cells whose ideal joint path stays >= 10 deg from every joint limit (the map is built at 5 deg, the
+    # deploy abort's margin, which left a policy no room to stray: sac_v9's aborts were all at such cells)
+    min_joint_margin_deg: 10.0
+    # v10 (asked 2026-11-24): handle 55-70 cm from the base, +-20 cm to either side, yaw +-30 deg, height +-2 cm,
+    # the arm starting at Home.  (v9: r 0.46-0.74, yaw +-30, dz +-4 cm, any bearing on the table.)
+    r: [0.55, 0.70]           # m (the arm map still removes cells the arm cannot open)
+    delta_deg: [-30.0, 30.0]  # deg ("facing the robot"; clockwise is limited to about -20 by wrist joint 4)
+    dz: [-0.02, 0.02]         # m
+    lateral_m: 0.30           # v11: 20 -> 30 cm to either side (asked 2026-11-27; real spots were at the 20 cm edge)
+    theta_deg: [-35.0, 35.0]  # (asin(0.30 / 0.55) = 33 deg; lateral_m is the real limit.  v10: +-25)
+    joint1_margin_deg: 10.0
+    # v10: off -- the asked range puts the cabinet's back 10-28 cm past the table's front edge, and its centre past
+    # the edge for handles beyond ~65 cm (the sim cabinet is fixed; the real one needs support there)
+    require_table_fit: false  # true: cabinet on the measured table (scene.table, max_cabinet_overhang allowed)
+    theta_noise_deg: 3.0      # the task frame comes from the camera's handle estimate: train with it a bit off
+    # v9c: sample placements balanced over these (r, yaw) bins, then re-weight them toward the bins the policy fails
+    # in (scripts/train.py PlacementBalanceCallback).  sac_v9b drew 49 % of its drawers at r >= 0.60.
+    balance:
+      r_edges: [0.55, 0.60, 0.65, 0.70]
+      delta_edges: [-30.0, -15.0, 0.0, 15.0, 30.0]
+  # v9c: every episode starts at a PRE-GRASP pose: the open gripper dist_m in front of the measured handle (camera
+  # bias and cabinet-yaw error included), +-jitter_m sideways / vertically, the gripper turned to face the drawer
+  # +-yaw_noise_deg.  The real arm gets there with the Kortex planner (drawer_deploy/twin.py pregrasp_q, at
+  # deploy_dist_m); the policy does the last approach, the grasp and the pull.  sac_v9b reached far handles in only
+  # 7 % of attempts but opened 62 % of them when started at the handle (the motion-planner + RL split of MoPA-RL /
+  # MOSART, docs/v9c.md).  start_mode: fixed = the start pose 40 cm out (v1-v9b).
+  # v10: fixed -- every episode starts at Home (robot.start_qpos, start_turn_to_drawer false); the residual policy
+  # and the base controller do the approach too.
+  start_mode: fixed
+  pregrasp:
+    dist_m: [0.04, 0.10]
+    jitter_m: 0.015            # (the simulated arm sags ~1.2 cm while settling there; the real planner pose does not)
+    yaw_noise_deg: 4.0
+    deploy_dist_m: 0.07
+  # The real handle was never measured (looks ~15-16 cm long; the model has 10.5 cm).  Randomise its geometry.
+  handle_geometry:
+    length: [0.10, 0.17]      # m, bar end to end
+    bar_diameter: [0.009, 0.014]
+    clearance: [0.010, 0.025] # m, drawer face -> inner face of the bar.  v11: 1.7 -> 1.0 cm lower bound = the real
+                              #   fingertips reach ~7 mm further than the simulated ones (lab 2026-11-25).  v10: [0.017,
+                              #   0.025] (finger room behind the bar; PDF: 1.9 cm.  Below ~1.7 cm the simulated
+                              #   fingertips touch the drawer face before the bar is between them)
+  # ---------------------------------------------------------------------------------------------------------------
+  # v1-v8 placement (placement.mode: offset): uniform [-r, +r] around the nominal values in scene / drawer configs.
+  drawer_xy: [0.02, 0.02]   # m, +/- (used when drawer_offset_x / _y are not given)
+  # Distance from the robot: drawer may sit 6 cm closer to 9 cm farther than scene.yaml says.
+  # This is the physically reachable band [-0.08, +0.11] found by scripts/check_reachability.py
+  # minus a 2 cm safety margin (see docs/media/reachability.png).  Re-run that script if the
+  # robot, table, drawer or start pose change.
+  drawer_offset_x: [-0.06, 0.09]
+  drawer_offset_y: [-0.02, 0.02]
+  validate_reachability: true   # at start-up, refuse ranges whose corners the arm cannot open
+  drawer_z: 0.01            # m (raises cabinet -> changes handle height).  Must match the +/-1 cm height jitter
+                            #   the placement map checks (drawer_rl/placement_map.py build_map)
+  drawer_yaw_deg: 0.0       # +/- range used only when drawer_yaw_range_deg is not given
+  # Rotation of the drawer about the vertical axis (deg, + = counter-clockwise seen from above).
+  drawer_yaw_range_deg: [-15.0, 15.0]
+  # Distance and rotation are sampled JOINTLY from this map so that every training placement is
+  # one the arm can physically open (clockwise rotation is limited by wrist joint 4, more so when
+  # the drawer is close).  Built by `scripts/check_reachability.py --map`; see
+  # docs/media/reachability_map.png.  The env refuses to start if the map is out of date.
+  placement_map: null       # v8: configs/placement_map.yaml (offset mode only)
+  placement_map_erode: 1    # cells of safety margin around infeasible placements
+  # ---- drawer and arm physics ----
+  # v9: wider.  The real pull needed ~27 N (lab 2026-11-19, estimated from joint torques; the model: ~3 N friction +
+  # 8 N per m/s).  The arm is strong enough for it (user, in person), so the policy must cope with stiff drawers.
+  slide_damping_scale: [0.5, 2.5]     # multiplicative [min, max]   (v8: [0.6, 1.6])
+  slide_friction_scale: [0.6, 10.0]   #   3 N nominal -> 1.8-30 N   (v10: the lab drawer's ~27 N is inside; v9: [0.6, 5.0])
+  side_load_friction: [0.1, 0.4]      # v9: N of rail friction per N of side load, per episode (drawer.yaml: 0.25)
+  drawer_mass_scale: [0.7, 1.5]       # v9: 1.5 kg nominal (assumed)
+  handle_friction_scale: [0.8, 1.2]
+  actuator_kp_scale: [0.8, 1.2]       # how briskly the arm follows commands (real servo differs from sim)
+  initial_opening: [0.0, 0.0]         # v11: always shut, as on the real arm (v10: [0, 0.02]; the arm learned to push it shut)
+  action_delay_steps: [0, 2]          # control latency in policy steps (20 Hz -> 0-100 ms)
+  gripper_force_scale: [0.9, 1.2]     # v10: the real gripper held the lab drawer with force to spare (lab 2026-11-23,
+                                      #   docs/v9d_next_steps.md 6); v9: [0.5, 1.2], where 0.5-0.7 made the base slip
+  # v9: the reading the policy gets is (g - offset) / (1 - offset): the real gripper reads 0.02 around the bar where the
+  # simulated one reads ~0.10 (lab 2026-11-19), so the policy must not depend on the exact on-bar value
+  gripper_obs_offset: [0.0, 0.09]
+  # ---- camera errors (v9 pipeline: the cabinet pose is estimated once, so its errors are CONSTANT per attempt) ----
+  handle_obs_bias_m: 0.006            # per-episode constant error of the observed handle position (per axis)
+  # v11: instead, by direction in the drawer frame [along the opening axis, sideways, vertical] (lab 2026-11-25: the
+  # handle read ~1 cm too far at placement 3; the cabinet fit 0.6-1.1 cm low).  Overrides handle_obs_bias_m.
+  handle_obs_bias_drawer_m: [0.010, 0.006, 0.010]
+  vision_yaw_bias_deg: 1.5            # v9: per-episode constant error of the cabinet yaw (turns axis + handle)
+  # Camera pipeline timing: the drawer observation arrives 0-6 control steps late (0-300 ms) and is
+  # occasionally frozen for a few steps (tag hidden by the gripper / missed detection).
+  # v10: the real image -> command lag was ~250 ms (lab 2026-11-19, docs/vision_pipeline.md); v9: [0, 2] = 0-100 ms
+  vision_delay_steps: [0, 6]
+  vision_dropout_prob: 0.02           # chance per step that a dropout starts
+  vision_dropout_steps: [2, 6]        # how long a dropout lasts
