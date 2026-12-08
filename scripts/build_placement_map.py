@@ -1,6 +1,6 @@
-"""Build the v9 arm map: where the arm can open the drawer, by (r, delta, dz), and the table placement guide.
+"""Build the arm map: where the arm can open the drawer, by (r, delta, dz), and the table placement guide.
 
-    python scripts/build_placement_map.py                    # full grid, all CPU cores but two (~5-10 min)
+    python scripts/build_placement_map.py                    # v10 grid, all CPU cores but two (~3 min)
     python scripts/build_placement_map.py --workers 4
     python scripts/build_placement_map.py --guide-only       # redraw the pictures from configs/arm_map.yaml
 
@@ -13,7 +13,10 @@ approach from the start pose and the whole 18 cm pull, joint margins >= 5 deg, n
 pose clear of the cabinet, and a scripted grasp-and-pull in full physics (drawer_rl/reachability.py).  The bearings
 a drawer can have on the real table are decided later, per sample (drawer_rl/placement.py).
 
-Outputs: configs/arm_map.yaml, docs/media/v9_arm_map.png (the map), docs/media/v9_table_guide.png (where on the
+The default grid (r 0.48-0.76 m, delta +-40 deg, dz +-4 cm) is the one runs/sac_v10 was trained with; --r, --delta and
+--dz change it.
+
+Outputs: configs/arm_map.yaml, generated/arm_map.png (the map), generated/table_guide.png (where on the
 table the drawer may stand).  Rebuild after changing the robot start pose, the controller, the drawer/cabinet
 geometry or the mount height -- training refuses to start with a stale map.
 """
@@ -201,6 +204,7 @@ def plot_table_guide(am, env_cfg, pcfg, path, dz=0.0):
     ax.set_title("Where the drawer may stand on the lab table (handle centre, drawer facing the robot)\n"
                  f"cabinet on the table (dz {am.dzs[k] * 100:+.0f} cm); blue: example training placements", fontsize=9)
     fig.tight_layout()
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(path, dpi=130)
     plt.close(fig)
     print("saved", path)
@@ -208,14 +212,14 @@ def plot_table_guide(am, env_cfg, pcfg, path, dz=0.0):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--r", type=float, nargs=3, default=[0.36, 0.76, 0.02], metavar=("MIN", "MAX", "STEP"))
-    ap.add_argument("--delta", type=float, nargs=3, default=[-40.0, 45.0, 5.0], metavar=("MIN", "MAX", "STEP"))
-    ap.add_argument("--dz", type=float, nargs=3, default=[-0.06, 0.06, 0.02], metavar=("MIN", "MAX", "STEP"))
+    ap.add_argument("--r", type=float, nargs=3, default=[0.48, 0.76, 0.02], metavar=("MIN", "MAX", "STEP"))
+    ap.add_argument("--delta", type=float, nargs=3, default=[-40.0, 40.0, 5.0], metavar=("MIN", "MAX", "STEP"))
+    ap.add_argument("--dz", type=float, nargs=3, default=[-0.04, 0.04, 0.02], metavar=("MIN", "MAX", "STEP"))
     ap.add_argument("--erode", type=int, default=1)
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 4) - 2))
     ap.add_argument("--out", default="configs/arm_map.yaml")
-    ap.add_argument("--plot", default=str(PROJECT_ROOT / "docs/media/v9_arm_map.png"))
-    ap.add_argument("--guide", default=str(PROJECT_ROOT / "docs/media/v9_table_guide.png"))
+    ap.add_argument("--plot", default=str(PROJECT_ROOT / "generated/arm_map.png"))
+    ap.add_argument("--guide", default=str(PROJECT_ROOT / "generated/table_guide.png"))
     ap.add_argument("--guide-only", action="store_true", help="only redraw the pictures from --out")
     ap.add_argument("--set", nargs="*", default=[])
     args = ap.parse_args()

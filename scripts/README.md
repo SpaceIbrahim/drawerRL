@@ -60,6 +60,10 @@ Finds where the drawer can be placed so the arm can still **physically** open it
 (handle distance × drawer yaw × height). Required after changing the table, mount, drawer, start pose or controller
 limits, or training refuses to start. Takes about 3 minutes.
 
+The default grid (distance 0.48–0.76 m, yaw ±40°, height ±4 cm) reproduces the map `runs/sac_v10` was trained with.
+`--r`, `--delta` and `--dz` (each MIN MAX STEP) change it. It also saves two pictures: `generated/arm_map.png` and
+`generated/table_guide.png`.
+
 ## `train.py`
 
 **Trains a policy** with Stable-Baselines3 (SAC by default, settings from `configs/train.yaml`) in 5 parallel
