@@ -26,10 +26,7 @@ DET = ["task.observation.noise={}", "task.randomization.action_delay_steps=[0,0]
        "task.randomization.initial_opening=[0,0]",
        "task.randomization.start_mode=fixed"]       # v9-v9b start pose (the v9c pre-grasp start: tests at the end)
 # v10 changed the live configs (Home start, drawer in front of the robot): these tests pin v9's start pose and ranges
-# ... and v11 changed them again (docs/v11.md): pin v9's compliance window, no push guard, no v11 errors / penalties
-V9 = ["robot.start_qpos=null", "robot.start_turn_to_drawer=true", "task.control.grasp_compliance.max_dist_m=0.02",
-      "task.control.push_guard.enabled=false", "task.randomization.handle_obs_bias_drawer_m=null",
-      "task.reward.weights.face_contact=0", "task.reward.weights.overpull=0",
+V9 = ["robot.start_qpos=null", "robot.start_turn_to_drawer=true",
       "task.randomization.placement.arm_map=configs/arm_map_v9.yaml", "task.randomization.placement.r=[0.46,0.74]",
       "task.randomization.placement.dz=[-0.04,0.04]", "task.randomization.placement.theta_deg=[-180.0,180.0]",
       "task.randomization.placement.lateral_m=null", "task.randomization.placement.require_table_fit=true",
@@ -328,7 +325,7 @@ def test_deploy_preflight_wants_the_turned_start_pose(deploy_parts):
 
 def test_deploy_preflight_rejects_placements_the_arm_cannot_open(deploy_parts):
     problems, _ = _preflight(deploy_parts, _p(10.0, 0.5, 0.0, 0.0))        # head-on and close: elbow limit
-    assert any("OUTSIDE the safe region" in s and "To fix:" in s for s in problems), problems
+    assert any("arm can open" in s or "trained range" in s for s in problems)
 
 
 # ---------------------------------------------------------------------------------------------- v9b (sac_v9 collapse)

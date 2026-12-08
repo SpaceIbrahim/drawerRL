@@ -18,13 +18,20 @@ measurement sheet of the simulated arm (dimensions, tool pose at test poses, lim
 
 ## Install (on the machine connected to the arm)
 
-Install the Kortex API 2.6.0 wheel from Kinova into the same Python. Tested with Python 3.10 and kortex_api 2.6.0.
-Kortex 2.6 pins protobuf 3.5.1, which can't be imported on Python 3.10. Use a pure-python protobuf 3.20.x for the
-Kortex import (for example a `.pth` path entry in the venv) next to the training stack's protobuf.
+That laptop gets its own copy: `scripts/export_sim2real_repo.sh <folder>` exports this folder plus the
+simulation it needs (`drawer_rl/`, `configs/`, the MJCF) as a standalone repo. Install with `pip3 --user`,
+no sudo or virtualenv needed. Full steps are in the exported README ([STANDALONE_README.md](STANDALONE_README.md)):
+
+```bash
+pip3 install --user -r requirements.txt          # leaves kortex_api / protobuf alone; numpy kept < 2
+```
+
+Tested with Python 3.10, kortex_api 2.6.0 and protobuf 3.12.4 / 3.20.3. Protobuf 3.5.1, the version Kortex 2.6
+pins, can't be imported on Python 3.10; the exported README says what to do.
 
 Connecting works like the lab's `kinova/manual/demo.py`: same `DeviceConnection` helper
-([kortex_utilities.py](kortex_utilities.py)), with `--ip`, `-u` and `-p` arguments that default to `$KINOVA_USERNAME` / `$KINOVA_PASSWORD` (else the Kinova
-factory default). Put them before the command: `python3 -m sim2real.mirror -u <user> -p <password> info`.
+([kortex_utilities.py](kortex_utilities.py)), with `--ip`, `-u` and `-p` arguments that default to `admin` / `admin`.
+Put them before the command: `python3 -m sim2real.mirror -u admin -p <password> info`.
 
 The arm's address is `robot.ip` in [mirror.yaml](mirror.yaml): `192.168.1.10` over USB, otherwise the Ethernet IP.
 Run everything from the repo root: `python3 -m sim2real.mirror ...`. (On this training machine, the training venv
@@ -76,7 +83,7 @@ has protobuf 7, so `--real fake` works here but the Kortex API doesn't.)
   up clearly.
 * `deploy`: the deploy loop's mapping (step `dq`, speed = `dq / servo_tau`, no acceleration limit). On the real arm
   this **oscillated on joints 2–3** in the first lab session, see
-  the lab results of 2026-11-17.
+  `docs/lab_results_2026-11-17.md` in the drawerRL project (logs on branch `lab-results-2026-11-17-1`).
 
 The loop runs on wall time: the sim advances by the time that really passed (the real loop ran at ~13 Hz,
 not 20). A motion whose reference needs more joint acceleration than the arm allows is refused. Joint 2 and 3

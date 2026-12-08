@@ -107,10 +107,11 @@ and opening per episode, then the success rate.
 * `--video file.mp4`: save the first 3 episodes;
 * `--episodes N`, `--stochastic`, `--set ...`.
 
-The included v10 policy:
+The included v7 policy runs in its older world, so it needs two overrides:
 
 ```bash
-.venv/bin/python scripts/evaluate.py runs/sac_v10 --which best --viewer
+.venv/bin/python scripts/evaluate.py runs/sac_audit_fix_v7 --which best --viewer \
+  --set task.randomization.placement_map=configs/placement_map_v6.yaml task.randomization.validate_reachability=false
 ```
 
 `evaluate.py` imports the algorithm list from `train.py`, so the two files belong together.

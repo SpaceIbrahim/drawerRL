@@ -26,10 +26,8 @@ from .intrinsics import CameraIntrinsics
 _CV_TO_MJ = np.diag([1.0, -1.0, -1.0])   # OpenCV cam (z fwd, y down) -> MuJoCo cam (-z fwd, y up)
 
 
-def _add_tag(body, spec: MarkerSpec, T_body_tag: Transform, dictionary, prefix: str, massless: bool = False):
-    """Add a planar ArUco tag (white plate + black cells) to a MuJoCo body (``massless``: no mass, for a tag on the
-    moving arm, so the arm's dynamics are unchanged)."""
-    extra = {"density": 0.0} if massless else {}
+def _add_tag(body, spec: MarkerSpec, T_body_tag: Transform, dictionary, prefix: str):
+    """Add a planar ArUco tag (white plate + black cells) to a MuJoCo body."""
     n_bits = dictionary.markerSize
     cells = n_bits + 2                                     # including the black border
     img = cv2.aruco.generateImageMarker(dictionary, spec.id, cells, borderBits=1)
@@ -43,7 +41,7 @@ def _add_tag(body, spec: MarkerSpec, T_body_tag: Transform, dictionary, prefix: 
     body.add_geom(name=f"{prefix}_plate", type=mujoco.mjtGeom.mjGEOM_BOX,
                   pos=(t + R @ [0, 0, thick / 2]).tolist(), quat=quat.tolist(),
                   size=[spec.size / 2 + quiet, spec.size / 2 + quiet, thick / 2],
-                  rgba=[1, 1, 1, 1], contype=0, conaffinity=0, group=1, **extra)
+                  rgba=[1, 1, 1, 1], contype=0, conaffinity=0, group=1)
     for r in range(cells):
         for c in range(cells):
             if img[r, c] > 127:
@@ -52,23 +50,7 @@ def _add_tag(body, spec: MarkerSpec, T_body_tag: Transform, dictionary, prefix: 
             body.add_geom(name=f"{prefix}_c{r}_{c}", type=mujoco.mjtGeom.mjGEOM_BOX,
                           pos=(t + R @ p_tag).tolist(), quat=quat.tolist(),
                           size=[cell / 2, cell / 2, 0.0002], rgba=[0, 0, 0, 1],
-                          contype=0, conaffinity=0, group=1, **extra)
-
-
-def sim_gripper_tag_offset(vcfg: dict) -> Transform | None:
-    """Where tag 20 sits on the SIMULATED hand, in the twin's TCP frame (camera.yaml ``mujoco.gripper_tag``: the
-    offset fitted on the real arm, calibration/gripper_tag.yaml, so the simulated camera sees it as the real one does;
-    a pose dict; or null = no tag on the simulated gripper)."""
-    g = vcfg["camera"]["mujoco"].get("gripper_tag")
-    if not g:
-        return None
-    if isinstance(g, dict):
-        return Transform.from_dict(g.get("T_tcp_tag", g))
-    from drawer_rl.config import load_yaml, resolve_path
-    try:
-        return Transform.from_dict(load_yaml(resolve_path(g))["T_tcp_tag"])
-    except FileNotFoundError:
-        return None
+                          contype=0, conaffinity=0, group=1)
 
 
 def add_vision_assets(spec, vcfg: dict) -> None:
@@ -89,16 +71,6 @@ def add_vision_assets(spec, vcfg: dict) -> None:
     T_world_base = Transform(np.eye(3), np.array([0.0, 0.0, tbl["height"] + tbl.get("robot_mount_height", 0.0)]))
     for b in L.base:
         _add_tag(spec.worldbody, b, T_world_base @ b.T_parent_tag, dictionary, f"tag_{b.name}")
-    T_tcp_tag = sim_gripper_tag_offset(vcfg) if L.gripper is not None else None
-    if T_tcp_tag is not None:                  # tag 20 on the hand (TCP = the site + robot.yaml tcp.offset)
-        rc = vcfg["env"]["robot"]["tcp"]
-        site = spec.site(rc["site"])
-        q = np.asarray(site.quat, float)
-        R_site = np.zeros(9)
-        mujoco.mju_quat2Mat(R_site, q / np.linalg.norm(q))
-        T_body_tcp = Transform(R_site.reshape(3, 3), np.asarray(site.pos, float)) @ \
-            Transform(np.eye(3), np.asarray(rc.get("offset", [0, 0, 0]), float))
-        _add_tag(site.parent, L.gripper, T_body_tcp @ T_tcp_tag, dictionary, "tag_gripper", massless=True)
     spec.worldbody.add_camera(name="zed_sim", pos=[0, 0, 1], fovy=cfg["fovy_deg"])
 
 

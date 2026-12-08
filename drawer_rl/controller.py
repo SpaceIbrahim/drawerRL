@@ -151,10 +151,6 @@ class DeltaController:
         # old guard) left the lead / servo target to carry the hand up to 2 cm past the stop into a closed drawer.
         self.depth_limit = None
         self.depth_brake_a = 0.03
-        # Push guard while grasp compliance is on: brake toward the floor too (see _depth_floor).  Clamping the target
-        # alone doesn't stop the hand's momentum: closed fingers starting 4 cm out coasted 6-9 mm past the stop without
-        # it, 2 mm short with it; v10 deploy rehearsal 81.3 vs 78.0 % really opened (docs/AUDIT_2026-11-29_FIXES.md 7)
-        self.depth_brake_comply = True
         self.relax_deadband = 0.0                                     # rad; deploy sets it (deploy.yaml control)
         self.v_cmd = np.zeros(len(arm_qadr))                          # joint speed sent this step (rad/s)
         self._unwind = np.zeros(len(arm_qadr))                        # relax(): servo-target correction (rad)
@@ -257,7 +253,6 @@ class DeltaController:
         self.comply_axis = None
         self.bar_dist = np.inf
         self.grip_reading = 1.0
-        self.depth_limit = None                              # push guard: set again every step while enabled
         if grip_ctrl is not None:
             self.grip_cmd = float(grip_ctrl)
 
@@ -276,52 +271,6 @@ class DeltaController:
         ax = ax / max(float(np.linalg.norm(ax)), 1e-9)
         self.depth_limit = (self.base_pos + self.base_R @ np.asarray(point_b, float), ax, float(min_depth))
         self.depth_brake_a = float(brake_a)              # m/s^2: braking into the drawer toward the limit
-
-    def _depth_floor(self, cur: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
-        """The push guard's limit as (point, opening axis, floor) in the world frame: how far in front of the bar
-        point the TCP target, the feedforward step and the braking may take the hand.
-
-        Normally the floor is the stop depth (``depth_limit``).  While grasp compliance is on (gripper closed near the
-        bar) it is the stop depth or the hand's current depth, whichever is deeper: the hand never goes deeper than
-        the stop, or than it already is if it is past the stop, but it isn't pulled back out to the stop either.
-        Holding the bar, the hand sits past the stop, and pulling the target out to the stop dragged the drawer open
-        during the hold (v11 base: final opening p90 25 cm).  With no limit at all under compliance (audit 2026-11-29
-        fix 1.1), fingers that closed on air short of the bar could be driven into the drawer face (review
-        2026-11-29)."""
-        p_lim, ax_lim, d_min = self.depth_limit
-        if self.comply_axis is None:
-            return p_lim, ax_lim, d_min
-        return p_lim, ax_lim, min(d_min, float((cur - p_lim) @ ax_lim))
-
-    def push_guard(self, a: np.ndarray, tcp_b, handle_b, axis_b, g: dict) -> tuple[np.ndarray, bool]:
-        """Push guard: don't push the hand into the drawer past the handle bar.  Shared by the deploy loop
-        (drawer_deploy/runner.py, deploy.yaml ``push_guard``) and, from v11, the training env (task.yaml
-        ``control.push_guard``), so simulation and the real arm stop the same way.
-
-        Lab 2026-11-19: the real hand went ~1 cm deeper than in simulation and pushed a drawer that was 1.2 cm ajar
-        shut.  2026-11-25: trimming the action alone let the lead / servo target carry the hand up to 2 cm past the
-        stop and press a closed drawer at full torque (e-stop), so the TARGET depth is clamped too (with braking,
-        ``set_depth_limit``).  Near the bar, the action's component INTO the drawer fades to zero as the TCP reaches
-        ``stop_depth_m`` in front of the bar's centre line; pulling and sideways motion are untouched.  ``tcp_b``,
-        ``handle_b``, ``axis_b``: robot base frame, the handle and axis as the camera reports them.
-        Returns (action, engaged)."""
-        if not np.all(np.isfinite(handle_b)) or not np.all(np.isfinite(axis_b)):
-            return a, False                                  # invalid estimate: keep the last limit
-        ax = np.asarray(axis_b, float) / max(float(np.linalg.norm(axis_b)), 1e-9)   # opening direction
-        self.set_depth_limit(handle_b, ax, g.get("target_min_depth_m", g["stop_depth_m"]), float(g.get("brake_a", 0.03)))
-        depth = float((np.asarray(tcp_b, float) - np.asarray(handle_b, float)) @ ax)   # > 0: hand in front of the bar
-        if self.bar_distance(tcp_b, handle_b, ax) > g["near_m"] and depth > g["near_m"]:
-            return a, False
-        ax_t = self.to_task(ax)                              # the action is in the task frame (v9)
-        into = float(np.asarray(a[:3], float) @ ax_t)
-        if into >= 0:                                        # pulling / not moving in: fine
-            return a, False
-        keep = float(np.clip((depth - g["stop_depth_m"]) / g["ramp_m"], 0.0, 1.0))
-        if keep >= 1.0:
-            return a, False
-        a = np.array(a, dtype=np.float32, copy=True)
-        a[:3] = a[:3] - (1.0 - keep) * into * ax_t
-        return a, True
 
     def lead(self, data) -> np.ndarray:
         """How far the TCP target is ahead of the measured TCP (robot base frame, m).
@@ -418,17 +367,8 @@ class DeltaController:
                 v = self.v_cmd + dv / over
         return v
 
-    def _joint_brake_limit(self, q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Max speed toward lower/upper limits from which each joint can brake to 0 before jguard_stop."""
-        lo, hi = self.q_limits[:, 0], self.q_limits[:, 1]
-        m_lo = np.maximum(0.0, q - lo - self.jguard_stop)
-        m_hi = np.maximum(0.0, hi - q - self.jguard_stop)
-        a_eff = 0.85 * self.joint_max_accel                   # 15 % margin for one tick of lag / servo tracking
-        return np.sqrt(2.0 * a_eff * m_lo), np.sqrt(2.0 * a_eff * m_hi)
-
     def joint_guard(self, q: np.ndarray, v: np.ndarray) -> np.ndarray:
-        """Scale down joint speeds (or steps) that move a joint toward a limit closer than start_deg (see __init__),
-        and cap speed toward a limit to the acceleration braking envelope so the real arm can stop before stop_deg.
+        """Scale down joint speeds (or steps) that move a joint toward a limit closer than start_deg (see __init__).
         Records the removed amount (per second) in ``guard_correction``."""
         if not self.jguard_enabled:
             return v
@@ -437,9 +377,6 @@ class DeltaController:
         f_lo = np.clip((q - lo - self.jguard_stop) / span, 0.0, 1.0)      # 1 = free, 0 = no motion toward the limit
         f_hi = np.clip((hi - q - self.jguard_stop) / span, 0.0, 1.0)
         out = np.where(v < 0, v * f_lo, v * f_hi)
-        if self.joint_max_accel is not None:
-            v_lo, v_hi = self._joint_brake_limit(q)
-            out = np.where(out < 0, np.maximum(out, -v_lo), np.minimum(out, v_hi))
         self.guard_correction += float(np.linalg.norm(v - out))
         return out
 
@@ -468,23 +405,19 @@ class DeltaController:
             # the lead box is clipped in the task frame too, so the controller is exactly symmetric about joint 1
             lead_t = np.clip(self.R_task.T @ (self.tcp_target + dpos - cur), -self.max_lead, self.max_lead)
             self.tcp_target = self.clip_to_workspace(cur + self.R_task @ lead_t)
-            if self.depth_limit is not None:                 # push guard: never target past the stop
-                p_lim, ax_lim, d_floor = self._depth_floor(cur)
-                if self.comply_axis is None and float((cur - p_lim) @ ax_lim) < d_floor:
+            if self.depth_limit is not None:                 # deploy push guard: never target past the stop
+                p_lim, ax_lim, d_min = self.depth_limit
+                if self.comply_axis is None and float((cur - p_lim) @ ax_lim) < d_min:
                     # the hand itself is past the stop: the arm's integrated servo target is pushing it (it ran
                     # ahead while the hand moved in).  Unwind it like the torque reflex does (relax), then hold the
                     # target at the stop so the feedback backs the hand out (sim 2026-11-25: target clamp alone
                     # still let the hand sit 2 cm past the stop at full torque for ~1 s).
-                    # Keep tcp_target_old from BEFORE the relax: it sits at the stop, so this step's feedback backs the
-                    # hand out.  Refreshing it after the relax (audit 2026-11-29 fix, reverted) zeroed that feedback
-                    # on every step past the stop: the hand sat ~1.6 mm deeper and the closing fingertips hit the
-                    # drawer front (> 5 N in 19.4 % vs 12.2 % of 500 drawers; docs/AUDIT_2026-11-29_FIXES.md section 6).
                     self.relax(data)
                 dep = float((self.tcp_target - p_lim) @ ax_lim)
-                if dep < d_floor:
-                    self.tcp_target = self.tcp_target + (d_floor - dep) * ax_lim
+                if dep < d_min:
+                    self.tcp_target = self.tcp_target + (d_min - dep) * ax_lim
                 into = float(ff_step @ ax_lim)
-                if into < 0 and float((cur + ff_step - p_lim) @ ax_lim) < d_floor:
+                if into < 0 and float((cur + ff_step - p_lim) @ ax_lim) < d_min:
                     ff_step = ff_step - into * ax_lim
             if self.rot_mode == "full":
                 self.R_target = rotvec_to_mat(self.base_R @ (a[3:6] * cc["ee_max_rot_step"])) @ self.R_target
@@ -509,13 +442,13 @@ class DeltaController:
                     sp = float(np.linalg.norm(J[:3] @ v))
                     if sp > v_guard:
                         v = v * (v_guard / sp)
-                if self.depth_limit is not None and (self.comply_axis is None or self.depth_brake_comply):
+                if self.depth_limit is not None and self.comply_axis is None:
                     # deploy push guard: brake so the hand can STOP at the limit.  The joint acceleration limits
                     # need ~2 cm to stop from the approach speed (sim 2026-11-25: the hand overshot a 5 mm stop by
                     # 2 cm), so the speed INTO the drawer is capped at sqrt(2 a gap) like the approach guard, but
                     # toward the stop point instead of the bar (whose distance grows again once the hand is past it)
-                    p_lim, ax_lim, d_floor = self._depth_floor(cur)
-                    gap = float((cur - p_lim) @ ax_lim) - d_floor
+                    p_lim, ax_lim, d_min = self.depth_limit
+                    gap = float((cur - p_lim) @ ax_lim) - d_min
                     into = -float((J[:3] @ v) @ ax_lim)
                     allow = math.sqrt(2.0 * self.depth_brake_a * max(0.0, gap))
                     if into > allow:
@@ -523,16 +456,8 @@ class DeltaController:
                         v = v + dls_step(J, corr, cc["ik_damping"])
                 v = v + self._unwind / self.dt                   # pull a pushing servo target back (relax)
                 self._unwind = np.zeros(len(q))
-                v_prev = self.v_cmd.copy()
                 v = self.joint_guard(q, v)                       # v9d: never drive a joint into its limit
                 self.v_cmd = self._velocity_command(v)
-                if self.jguard_enabled and self.joint_max_accel is not None:
-                    # Whole-vector accel scaling above can throttle one joint's braking when another joint asks for a
-                    # large dv; enforce per-joint braking toward the envelope at up to full joint_max_accel.
-                    v_lo, v_hi = self._joint_brake_limit(q)
-                    room = self.joint_max_accel * self.dt
-                    self.v_cmd = np.where(self.v_cmd > v_hi, np.minimum(self.v_cmd, np.maximum(v_hi, v_prev - room)), self.v_cmd)
-                    self.v_cmd = np.where(self.v_cmd < -v_lo, np.maximum(self.v_cmd, np.minimum(-v_lo, v_prev + room)), self.v_cmd)
                 if self.cap_tcp_speed:                           # again on the FINAL command: the acceleration
                     sp = float(np.linalg.norm(J[:3] @ self.v_cmd))   # limit blends in the previous command
                     if sp > self.max_tcp_speed:

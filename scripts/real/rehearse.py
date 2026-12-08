@@ -8,8 +8,6 @@ tags through a deliberately mis-calibrated camera.  Only the last hop (Kortex) i
     python scripts/real/rehearse.py --agent runs/sac_real_v8 --vision --episodes 10
     python scripts/real/rehearse.py --agent scripted --vision --stage grasp
     python scripts/real/rehearse.py --agent runs/sac_real_v8 --world-set task.randomization.slide_friction_scale=[3,3]
-    python scripts/real/rehearse.py --agent runs/sac_v10 --vision --calib-err-ray-mm 15 \
-        --vision-set pipeline.estimator=scene_model_gripper       # the gripper-tag pipeline vs a 15 mm range error
 
 --world-set changes only the simulated "real world" (not what the agent believes), to
 rehearse sim-to-real mismatches.
@@ -36,28 +34,20 @@ def make_agent(spec: str, overrides=None):
     if spec in ("scripted", "probe"):
         cfg = load_env_config(overrides=overrides)
         return (ScriptedAgent(cfg) if spec == "scripted" else ProbeAgent(cfg)), cfg
-    agent = PolicyAgent(spec, overrides=overrides)
+    agent = PolicyAgent(spec)
     return agent, agent.env_cfg
 
 
-def build_vision(env_cfg, backend_factory, calib_err_mm=3.0, calib_err_deg=0.3, seed=0, vision_set=(),
-                 calib_err_ray_mm=0.0):
-    """Simulated camera + the real vision pipeline, with a calibration error on the extrinsics: ``calib_err_mm`` /
-    ``calib_err_deg`` in a random direction, plus ``calib_err_ray_mm`` along the camera's line of sight (the camera
-    believes it is that much further forward: objects then seem farther away, as on 2026-11-25)."""
+def build_vision(env_cfg, backend_factory, calib_err_mm=3.0, calib_err_deg=0.3, seed=0):
+    """Simulated camera + the real vision pipeline, with a calibration error on the extrinsics."""
     from scipy.spatial.transform import Rotation
 
-    from drawer_vision.camera.mujoco_sim import MujocoCamera, add_vision_assets, sim_gripper_tag_offset
+    from drawer_vision.camera.mujoco_sim import MujocoCamera, add_vision_assets
     from drawer_vision.config import load_vision_config
     from drawer_vision.geometry import Transform
     from drawer_vision.pipeline import VisionPipeline
-    vcfg = load_vision_config(overrides=list(vision_set))
+    vcfg = load_vision_config()
     vcfg["env"] = env_cfg
-    gt = vcfg["pipeline"].setdefault("gripper_tag", {})
-    if vcfg["pipeline"].get("estimator") == "scene_model_gripper" and gt.get("T_tcp_tag") is None:
-        T_off = sim_gripper_tag_offset(vcfg)        # the simulated tag's true place on the hand
-        if T_off is not None:
-            gt["T_tcp_tag"] = T_off.to_dict()
     backend = backend_factory(lambda spec: add_vision_assets(spec, vcfg))
     cam = MujocoCamera(vcfg, env=backend.env, seed=seed)
     rng = np.random.default_rng(seed)
@@ -66,7 +56,6 @@ def build_vision(env_cfg, backend_factory, calib_err_mm=3.0, calib_err_deg=0.3, 
     d *= calib_err_mm / 1000 / np.linalg.norm(d)
     rv = rng.normal(size=3)
     rv *= np.radians(calib_err_deg) / np.linalg.norm(rv)
-    d = d + T.R[:, 2] * calib_err_ray_mm / 1000           # OpenCV camera: z = viewing direction
     T_err = Transform(Rotation.from_rotvec(rv).as_matrix() @ T.R, T.t + d)
     pipe = VisionPipeline(vcfg, camera=cam, extrinsics=T_err, load_files=False)
     return backend, pipe
@@ -100,10 +89,6 @@ def main():
     ap.add_argument("--vision", action="store_true", help="drawer state from the simulated camera + real pipeline")
     ap.add_argument("--calib-err-mm", type=float, default=3.0)
     ap.add_argument("--calib-err-deg", type=float, default=0.3)
-    ap.add_argument("--calib-err-ray-mm", type=float, default=0.0,
-                    help="extra calibration error along the camera's line of sight (mm)")
-    ap.add_argument("--vision-set", nargs="*", default=[],
-                    help="overrides for configs/vision/*.yaml, e.g. pipeline.estimator=scene_model_gripper")
     ap.add_argument("--latency-steps", type=int, default=1, help="command latency of the simulated arm (control periods)")
     ap.add_argument("--world-set", nargs="*", default=[], help="overrides for the simulated world only")
     ap.add_argument("--set", nargs="*", default=[], dest="agent_set",
@@ -130,20 +115,15 @@ def main():
                           seed=args.seed)
     pipe = None
     if args.vision:
-        backend, pipe = build_vision(env_cfg, backend_factory, args.calib_err_mm, args.calib_err_deg, args.seed,
-                                     args.vision_set, args.calib_err_ray_mm)
+        backend, pipe = build_vision(env_cfg, backend_factory, args.calib_err_mm, args.calib_err_deg, args.seed)
         pipe.camera.open()
         source = VisionDrawerSource(pipe, manage_camera=False)
     else:
         backend = backend_factory()
         source = GroundTruthDrawerSource(backend.env, noise_std=0.002, seed=args.seed)
-    twin_ov = ["task.randomization.validate_reachability=false"]
-    if dcfg["control"].get("compliance_max_dist_m"):
-        twin_ov.append(f"task.control.grasp_compliance.max_dist_m={dcfg['control']['compliance_max_dist_m']}")
-    twin = Twin(apply_overrides(env_cfg, twin_ov))
+    twin = Twin(apply_overrides(env_cfg, ["task.randomization.validate_reachability=false"]))
     pmap = load_placement_map(env_cfg)                  # v9: the arm map; v6-v8: the distance x yaw map
     target = env_cfg["task"]["episode"]["success_opening"]
-    hold_steps = int(env_cfg["task"]["episode"].get("success_hold_steps", 5))
 
     frames, rows = [], []
     for ep in range(args.episodes):
@@ -163,20 +143,16 @@ def main():
                 twin.set_task_yaw(yaw0)
                 backend.move_to(twin.start_q(drawer0))
         truth = {"max_open": 0.0, "ok_ticks": 0, "success": False, "perp": [], "par": [], "tq": [], "bad": 0, "fbad": 0,
-                 "margin": 180.0, "grasp_ticks": 0, "herr": []}
+                 "margin": 180.0, "grasp_ticks": 0}
 
         def on_tick(runner, arm, state, a, verdict, mode, truth=truth, ep=ep):
             g = backend.truth()
             truth["max_open"] = max(truth["max_open"], g["opening"])
             truth["ok_ticks"] = truth["ok_ticks"] + 1 if (g["opening"] >= target and g["grasped"]) else 0
-            truth["success"] |= truth["ok_ticks"] >= hold_steps
+            truth["success"] |= truth["ok_ticks"] >= 5
             truth["bad"] += g["bad_contact"]
             truth["fbad"] += g["finger_bad_contact"]
             truth["margin"] = min(truth["margin"], g["joint_margin_deg"])
-            h_est = np.asarray(state.get("handle_pos", np.full(3, np.nan)), float)
-            if (not g["grasped"] and np.all(np.isfinite(h_est))
-                    and np.linalg.norm(np.asarray(state["tcp_pos"]) - g["handle_pos"]) < 0.06):
-                truth["herr"].append(float((h_est - g["handle_pos"]) @ g["drawer_axis"]))   # + = estimate too close
             if g["grasped"]:
                 truth["grasp_ticks"] += 1
                 truth["perp"].append(g["handle_force_perp"])
@@ -193,8 +169,7 @@ def main():
                    side_force_N=float(np.mean(truth["perp"])) if truth["perp"] else None,
                    torque_sat_frac=float(np.mean(np.array(truth["tq"]) > 0.98)) if truth["tq"] else None,
                    arm_contact_ticks=int(truth["bad"]), finger_contact_ticks=int(truth["fbad"]),
-                   min_joint_margin_deg=round(truth["margin"], 1), grasp_ticks=int(truth["grasp_ticks"]),
-                   handle_err_axis_mm=round(float(np.median(truth["herr"])) * 1000, 1) if truth["herr"] else None, offset_x=round(float(backend.env.drawer_offset[0]), 3),
+                   min_joint_margin_deg=round(truth["margin"], 1), grasp_ticks=int(truth["grasp_ticks"]), offset_x=round(float(backend.env.drawer_offset[0]), 3),
                    yaw_deg=round(float(backend.env.drawer_yaw_deg), 1),
                    placement=None if backend.env.placement is None else
                    {k: round(v, 3) for k, v in backend.env.placement.items()})
@@ -206,7 +181,6 @@ def main():
                   + (f"x={res['offset_x']:+.3f} yaw={res['yaw_deg']:+5.1f}" if res["placement"] is None else
                      f"bearing {res['placement']['theta_deg']:+4.0f} r {res['placement']['r']:.3f} "
                      f"yaw {res['placement']['delta_deg']:+5.1f} dz {res['placement']['dz'] * 100:+4.1f}cm")
-                  + (f"  handle err {res['handle_err_axis_mm']:+5.1f} mm" if res.get("handle_err_axis_mm") is not None else "")
                   + (f"  [{'; '.join(res['reasons'])[:90]}]" if res["reasons"] else ""), flush=True)
     if pipe is not None:
         pipe.camera.close()
@@ -225,11 +199,7 @@ def main():
                "torque_sat_frac": mean("torque_sat_frac"), "relax_ticks": mean("n_relax"), "hold_ticks": mean("n_hold"),
                "arm_contact_ticks": mean("arm_contact_ticks"), "finger_contact_ticks": mean("finger_contact_ticks"),
                "min_joint_margin_deg": min([r_.get("min_joint_margin_deg", 180) for r_ in rows] or [0]),
-               "world_set": args.world_set, "speed_scale": args.speed_scale, "vision_set": args.vision_set,
-               "calib_err_ray_mm": args.calib_err_ray_mm,
-               "handle_err_axis_abs_mm": (float(np.mean([abs(r_["handle_err_axis_mm"]) for r_ in rows
-                                                         if r_.get("handle_err_axis_mm") is not None]))
-                                          if any(r_.get("handle_err_axis_mm") is not None for r_ in rows) else None)}
+               "world_set": args.world_set, "speed_scale": args.speed_scale}
     print(f"\n{args.agent} | stage {args.stage} | {'vision' if args.vision else 'ground-truth drawer state'} | {n} attempts")
     print(f"  outcomes: {outcomes}")
     print(f"  drawer really opened with a grasp: {summary['true_success'] * 100:.0f}%   "
@@ -237,14 +207,10 @@ def main():
     print(f"  handle side load: {summary['side_force_N'] or float('nan'):.1f} N   joints at torque limit: "
           f"{(summary['torque_sat_frac'] or 0) * 100:.0f}% of grasp time   safety relax/hold ticks: "
           f"{summary['relax_ticks']:.1f}/{summary['hold_ticks']:.1f}   min joint margin: {summary['min_joint_margin_deg']:.0f} deg")
-    if summary["handle_err_axis_abs_mm"] is not None:
-        print(f"  camera handle error along the drawer axis near the grasp: {summary['handle_err_axis_abs_mm']:.1f} mm "
-              f"(mean |error|)   fingertip/face contact ticks: {summary['finger_contact_ticks'] or 0:.1f}")
     if args.json:
         Path(args.json).parent.mkdir(parents=True, exist_ok=True)
-        with open(args.json, "w") as fh:
-            json.dump({"summary": summary, "episodes": rows}, fh, indent=1,
-                      default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o))
+        json.dump({"summary": summary, "episodes": rows}, open(args.json, "w"), indent=1,
+                  default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o))
     if args.video and frames:
         import imageio
         imageio.mimsave(args.video, frames, fps=int(round(1 / backend.dt)))

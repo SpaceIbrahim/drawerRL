@@ -117,9 +117,8 @@ class CabinetModel:
 
     def correspondences(self, dets, opening: float = 0.0, drawer: bool = True, cabinet: bool = True,
                         min_side_px: float = 0.0):
-        """(X_cab (N, 3), uv (N, 2), ids) for detected tags that belong to the cabinet / drawer front.
-        If the same tag ID appears more than once (e.g. a stray background tag), keeps the largest detection."""
-        best: dict[int, tuple[float, object, np.ndarray]] = {}
+        """(X_cab (N, 3), uv (N, 2), ids) for detected tags that belong to the cabinet / drawer front."""
+        X, U, ids = [], [], []
         for d in dets:
             spec = (self.specs.get(d.id) if drawer else None) or (self.cab_specs.get(d.id) if cabinet else None)
             if spec is None or spec.T_parent_tag is None:
@@ -127,16 +126,11 @@ class CabinetModel:
             side = float(np.mean([np.linalg.norm(d.corners[i] - d.corners[(i + 1) % 4]) for i in range(4)]))
             if side < min_side_px:
                 continue
-            prev = best.get(d.id)
-            if prev is None or side > prev[0]:
-                best[d.id] = (side, spec, np.asarray(d.corners, float))
-        if not best:
-            return np.zeros((0, 3)), np.zeros((0, 2)), []
-        X, U, ids = [], [], []
-        for tid, (_, spec, corners) in best.items():
             X.append(self.tag_corners(spec, opening))
-            U.append(corners)
-            ids.append(tid)
+            U.append(np.asarray(d.corners, float))
+            ids.append(d.id)
+        if not X:
+            return np.zeros((0, 3)), np.zeros((0, 2)), []
         return np.vstack(X), np.vstack(U), ids
 
     def handle(self, opening: float) -> np.ndarray:
@@ -169,12 +163,13 @@ def sample_depth(depth: np.ndarray, intr, uv: np.ndarray, win: int = 2) -> np.nd
 
 
 def front_plane_from_depth(depth, intr, T_base_cam: Transform, T_base_cab: Transform, model: CabinetModel,
-                           opening: float, max_dev: float = 0.02) -> dict | None:
+                           opening: float, max_dev: float = 0.045) -> dict | None:
     """Fit the drawer-front plane to the depth map where the model predicts the face (cabinet frame result).
 
     Returns {"n_cab": outward normal in the cabinet frame, "x_cab": plane position along the cabinet x axis (the face
     is at x = -ft - opening), "rms", "n"} or None.  Points farther than ``max_dev`` from the predicted plane (the
-    gripper, the handle, the background) are ignored."""
+    gripper, the handle, the background) are ignored.  Default 4.5 cm tolerates raw ZED depth reading 2-4 % short
+    at ~1 m before depth_scale is measured (2 cm dropped all frames on 2026-12-01)."""
     if depth is None:
         return None
     P_cab = model.front_face_samples(opening)
@@ -245,50 +240,41 @@ def fit_cabinet_frame(dets, intr, T_base_cam: Transform, model: CabinetModel, op
         return CabinetFit(None, message="no cabinet / drawer tag visible")
     T_cam_base = T_base_cam.inv()
 
-    def _pose(p):
-        return upright(p[0], p[1], fix_z, p[2]) if fix_z is not None else upright(p[0], p[1], p[2], p[3])
-
     def reproj(p):
-        return (project(intr, T_cam_base @ (_pose(p) @ X)) - U).ravel()
+        T = upright(p[0], p[1], fix_z if fix_z is not None else p[2], p[3])
+        return (project(intr, T_cam_base @ (T @ X)) - U).ravel()
 
-    cands_raw = [np.asarray(p0, float)] if p0 is not None else _initial_guesses(dets, model, T_base_cam, opening)
-    if not cands_raw:
+    cands = [np.asarray(p0, float)] if p0 is not None else _initial_guesses(dets, model, T_base_cam, opening)
+    if not cands:
         return CabinetFit(None, message="no upright pose candidate")
-    cands = [np.array([c[0], c[1], c[3]], float) for c in cands_raw] if fix_z is not None else cands_raw
     errs = [float(np.sqrt(np.mean(reproj(c) ** 2))) for c in cands]
     p_init = cands[int(np.argmin(errs))]
-    T_init = _pose(p_init)
 
     dplane = yaw_depth = sig_depth = None
     if depth is not None:
-        dplane = front_plane_from_depth(depth, intr, T_base_cam, T_init, model, opening)
+        dplane = front_plane_from_depth(depth, intr, T_base_cam, upright(*p_init), model, opening)
     if dplane is not None:
         # the measured face normal in the base frame (the depth points are fixed in the base frame) gives the cabinet
         # yaw directly: the face normal is the cabinet's -x axis.  A constant depth offset does not change a normal.
-        n_base = T_init.R @ dplane["n_cab"]
+        n_base = upright(*p_init).R @ dplane["n_cab"]
         yaw_depth = math.atan2(-n_base[1], -n_base[0])
         # normal uncertainty ~ rms / (sqrt(N) * spread of the points across the face); floor for the ZED's correlated
         # (low-frequency) depth errors, which averaging over pixels does not remove
         sig_depth = max(0.005, dplane["rms"] / max(1e-3, math.sqrt(dplane["n"]) * max(dplane["width"], 0.05) / 3.5))
 
-    yaw_idx = 2 if fix_z is not None else 3
-
     def resid(p):
         r = reproj(p) / sigma_px
         if yaw_depth is not None:
-            r = np.append(r, ((p[yaw_idx] - yaw_depth + math.pi) % (2 * math.pi) - math.pi) / sig_depth)
+            r = np.append(r, ((p[3] - yaw_depth + math.pi) % (2 * math.pi) - math.pi) / sig_depth)
         return r
 
-    xscale = [0.01, 0.01, 0.01] if fix_z is not None else [0.01, 0.01, 0.01, 0.01]
-    sol = least_squares(resid, p_init, loss="soft_l1", f_scale=3.0, x_scale=xscale, max_nfev=200)
+    sol = least_squares(resid, p_init, loss="soft_l1", f_scale=3.0, x_scale=[0.01, 0.01, 0.01, 0.01], max_nfev=200)
     p = sol.x
-    # per-coordinate pixel RMS: what max_rms_px (2.0) was tuned on in the lab.  The Euclidean RMS reads ~1.4x higher
-    # and made the same threshold stricter (audit 2026-11-29 change, reverted).
     rms = float(np.sqrt(np.mean(reproj(p) ** 2)))
-    T = _pose(p)
+    T = upright(p[0], p[1], fix_z if fix_z is not None else p[2], p[3])
     fit = CabinetFit(T, rms, len(X), sorted(set(ids)), ok=rms < 3.0 * max(1.0, sigma_px * 2))
     if yaw_depth is not None:
-        fit.depth_yaw_deg = math.degrees(((p[yaw_idx] - yaw_depth) + math.pi) % (2 * math.pi) - math.pi)
+        fit.depth_yaw_deg = math.degrees(((p[3] - yaw_depth) + math.pi) % (2 * math.pi) - math.pi)
     if not fit.ok:
         fit.message = f"reprojection {rms:.1f} px"
     return fit
@@ -297,11 +283,8 @@ def fit_cabinet_frame(dets, intr, T_base_cam: Transform, model: CabinetModel, op
 class CabinetEstimator:
     """Static cabinet pose from many frames (drawer closed, arm out of view): robust average of per-frame fits."""
 
-    def __init__(self, model: CabinetModel, use_depth: bool = True, max_rms_px: float = 2.0,
-                 min_side_px: float = 15.0, fix_z: float | None = None):
+    def __init__(self, model: CabinetModel, use_depth: bool = True, max_rms_px: float = 2.0):
         self.model, self.use_depth, self.max_rms = model, use_depth, max_rms_px
-        self.min_side_px = float(min_side_px)
-        self.fix_z = None if fix_z is None else float(fix_z)
         self.fits: list[CabinetFit] = []
 
     def add(self, dets, intr, T_base_cam: Transform, depth=None) -> CabinetFit:
@@ -309,8 +292,7 @@ class CabinetEstimator:
         if self.fits:                                    # start from the running estimate (faster, consistent)
             T = self.fits[-1].T_base_cab
             p0 = [T.t[0], T.t[1], T.t[2], yaw_of(T)]
-        f = fit_cabinet_frame(dets, intr, T_base_cam, self.model, 0.0, p0=p0, depth=depth if self.use_depth else None,
-                              fix_z=self.fix_z, min_side_px=self.min_side_px)
+        f = fit_cabinet_frame(dets, intr, T_base_cam, self.model, 0.0, p0=p0, depth=depth if self.use_depth else None)
         if f.T_base_cab is not None and f.rms_px <= self.max_rms:
             self.fits.append(f)
         return f
@@ -369,27 +351,10 @@ def opening_from_tags(dets, intr, T_base_cam: Transform, T_base_cab: Transform, 
 
     s, res = solve(X0, U)
     per_tag = np.sqrt(np.mean(np.sum(res.reshape(-1, 4, 2) ** 2, axis=2), axis=1))      # rms per tag (px)
-    if len(per_tag) >= 3 and per_tag.max() > 2.0 and per_tag.max() > 3.0 * np.median(per_tag):
+    if len(per_tag) >= 2 and per_tag.max() > 2.0 and per_tag.max() > 3.0 * np.median(per_tag):
         keep = np.repeat(per_tag < per_tag.max(), 4)                 # one tag disagrees (false detection?): drop it
         s, res = solve(X0[keep], U[keep])
         X0 = X0[keep]
-    elif len(per_tag) == 2 and per_tag.max() > 2.0:
-        # With 2 tags, 3 * median is always >= 1.5 * max so the 3-tag test is dead code.  Fit each tag alone:
-        # if one fits the cabinet model cleanly while the other does not (or both fit at different openings), pick it.
-        joint_rms = float(np.sqrt(np.mean(np.sum(res ** 2, axis=1))))
-        singles = []
-        for idx in range(2):
-            sl = slice(4 * idx, 4 * (idx + 1))
-            si, ri = solve(X0[sl], U[sl])
-            rmsi = float(np.sqrt(np.mean(np.sum(ri ** 2, axis=1))))
-            singles.append((idx, si, ri, rmsi))
-        good = [x for x in singles if x[3] < 2.0 and x[3] < 0.35 * joint_rms]
-        if len(good) == 1:
-            idx, s, res, _ = good[0]
-            X0 = X0[4 * idx:4 * (idx + 1)]
-        elif len(good) == 2 and abs(good[0][1] - good[1][1]) > 0.01:
-            idx, s, res, _ = min(good, key=lambda x: abs(x[1] - s0))
-            X0 = X0[4 * idx:4 * (idx + 1)]
     rms = float(np.sqrt(np.mean(np.sum(res ** 2, axis=1))))
     return s, rms, len(X0)
 
@@ -452,19 +417,17 @@ def opening_from_depth(depth, intr, T_base_cam: Transform, T_base_cab: Transform
     Q = T_cam_cab.inv() @ backproject(intr, uv[ok].astype(float), z[ok] / float(scale or 1.0))
     edge = 0.015
     hz, hy = model.handle_closed[2], model.handle_closed[1]
-    x_hi = -ft - bias + 0.015
-    x_lo = -ft - max_opening - bias - 0.015
     sel = ((np.abs(Q[:, 1]) < hw - edge) & (Q[:, 2] > z0 + edge) & (Q[:, 2] < z1 - edge)
            & ((np.abs(Q[:, 2] - hz) > 0.025) | (np.abs(Q[:, 1] - hy) > model.handle_len / 2 + 0.03))
-           & (Q[:, 0] < x_hi) & (Q[:, 0] > x_lo))
+           & (Q[:, 0] < -ft + 0.01) & (Q[:, 0] > -ft - max_opening - 0.01))
     if sel.sum() < 40:
         return None, np.inf
     x = Q[sel, 0]
-    bins = np.arange(x_lo, x_hi + 0.005, 0.005)
+    bins = np.arange(-ft - max_opening - 0.01, -ft + 0.015, 0.005)
     hist, edges = np.histogram(x, bins)
-    if s_pred is not None:                 # only a peak near the prediction counts (shifted by bias)
+    if s_pred is not None:                 # only a peak near the prediction counts
         centres = 0.5 * (edges[:-1] + edges[1:])
-        hist = np.where(np.abs(centres - (-ft - float(s_pred) - bias)) <= window_m, hist, 0)
+        hist = np.where(np.abs(centres - (-ft - float(s_pred))) <= window_m, hist, 0)
         if hist.max() == 0:
             return None, np.inf
     k = int(np.argmax(hist))
@@ -472,11 +435,11 @@ def opening_from_depth(depth, intr, T_base_cam: Transform, T_base_cab: Transform
     near = np.abs(x - x_peak) < 0.015
     if near.sum() < 40 or near.sum() < 0.25 * sel.sum():
         return None, np.inf
-    c, n, rms, inliers = robust_plane(Q[sel][near])
+    c, n, rms, mask = robust_plane(Q[sel][near])
     if n is None or not np.isfinite(rms):
         return None, np.inf
-    s = -(float(np.median(Q[sel][near][inliers][:, 0])) + ft) - bias
-    sigma = max(0.003, 3.0 * rms / math.sqrt(max(1, int(inliers.sum()))))
+    s = -(float(np.median(Q[sel][near][mask][:, 0])) + ft) - bias
+    sigma = max(0.003, 3.0 * rms / math.sqrt(max(1, int(mask.sum()))))
     return float(s), float(sigma)
 
 
@@ -535,11 +498,13 @@ class OpeningKalman:
         self.t_meas = -np.inf
         self._rejected = []
 
-    def _predicted(self, t):
+    def _predict(self, t):
         dt = max(0.0, t - self.t)
         F = np.array([[1.0, dt], [0.0, 1.0]])
         G = np.array([0.5 * dt * dt, dt])
-        return F @ self.x, F @ self.P @ F.T + np.outer(G, G) * self.q ** 2
+        self.x = F @ self.x
+        self.P = F @ self.P @ F.T + np.outer(G, G) * self.q ** 2
+        self.t = t
 
     def update(self, z: float, sigma: float, t: float, can_reset: bool = True,
                max_innovation: float | None = None) -> bool:
@@ -551,27 +516,24 @@ class OpeningKalman:
         if self.x is None:
             self.x, self.P, self.t, self.t_meas = np.array([z, 0.0]), np.diag([sigma ** 2, 0.05 ** 2]), t, t
             return True
-        # Predict into locals first: a rejected reading must NOT mutate self.x, self.P or self.t (otherwise
-        # self.t advances every frame, bypassing max_extrapolate_s and letting velocity run away).
-        x_p, P_p = self._predicted(t)
-        S = P_p[0, 0] + sigma ** 2
-        nu = z - x_p[0]
+        self._predict(t)
+        S = self.P[0, 0] + sigma ** 2
+        nu = z - self.x[0]
         if nu * nu > (self.gate ** 2) * S or (max_innovation is not None and abs(nu) > max_innovation):
             if not can_reset:
                 return False
             self._rejected.append(z)
             if len(self._rejected) >= self.confirm and np.ptp(self._rejected[-self.confirm:]) < 3 * sigma + 0.005:
-                self.x = np.array([float(np.mean(self._rejected[-self.confirm:])), 0.0])
-                self.P = np.diag([sigma ** 2, 0.05 ** 2])
-                self._rejected, self.t, self.t_meas = [], t, t
+                self.x, self.P = np.array([float(np.mean(self._rejected[-self.confirm:])), 0.0]), np.diag([sigma ** 2, 0.05 ** 2])
+                self._rejected, self.t_meas = [], t
                 return True
             return False
         if can_reset:
             self._rejected = []
-        K = P_p[:, 0] / S
-        self.x = x_p + K * nu
-        self.P = P_p - np.outer(K, P_p[0, :])
-        self.t = self.t_meas = t
+        K = self.P[:, 0] / S
+        self.x = self.x + K * nu
+        self.P = self.P - np.outer(K, self.P[0, :])
+        self.t_meas = t
         return True
 
     def value(self, t: float) -> float | None:
@@ -648,11 +610,11 @@ class SceneModelEstimator:
         # right (10.5 cm by tags, 10.25 cm by depth, ruler 10).  The tags are therefore used up to max_rms_drawer_px,
         # and a drawer-tag misfit only counts as "the cabinet moved" when no cabinet tag can check it (below).
         max_rms_drawer = float(sm.get("max_rms_drawer_px", max_rms))
-        min_side = float(self.cfg["quality"].get("min_side_px", 15))
         used = []
         drawer_misfit = False
         # ---- tags: the opening along the known axis
-        s_t, rms, n = opening_from_tags(dets, intr, T_base_cam, T_cab, self.model, s_pred, min_side_px=min_side)
+        s_t, rms, n = opening_from_tags(dets, intr, T_base_cam, T_cab, self.model, s_pred,
+                                        min_side_px=float(self.cfg["quality"].get("min_side_px", 15)))
         info.update(tag_rms_px=rms, tag_corners=n)
         if s_t is not None:
             drawer_misfit = rms > max_rms        # the strict test, used for "moved" only without cabinet tags
@@ -661,7 +623,6 @@ class SceneModelEstimator:
                 sig = float(sm.get("tag_sigma_m", 0.0015)) * max(1.0, rms / sigma_px) / math.sqrt(max(1, n // 4))
                 if self.kf.update(s_t, sig, timestamp):
                     used.append("tags")
-                    s_track = self.kf.value(timestamp)    # depth search sees the post-tag tracked opening
             else:
                 st.messages.append(f"drawer tags {rms:.1f} px off the cabinet model (not used)")
             if drawer_misfit and rms <= max_rms_drawer:
@@ -683,11 +644,10 @@ class SceneModelEstimator:
         cabinet_checked = False
         if self.model.cab_specs:
             T_cam_base = T_base_cam.inv()
-            Xc, Uc, _ = self.model.correspondences(dets, cabinet=True, drawer=False, min_side_px=min_side)
+            Xc, Uc, _ = self.model.correspondences(dets, cabinet=True, drawer=False)
             if len(Xc) >= 4:
                 cabinet_checked = True
-                err_c = project(intr, T_cam_base @ (T_cab @ Xc)) - Uc
-                rc = float(np.sqrt(np.mean(err_c ** 2)))   # per-coordinate RMS, as on 2026-11-25 (see fit_cabinet_frame)
+                rc = float(np.sqrt(np.mean((project(intr, T_cam_base @ (T_cab @ Xc)) - Uc) ** 2)))
                 info["cabinet_tag_rms_px"] = rc
                 # 2026-11-25: own counter.  The drawer-tag branch above resets self._moved on every good fit, and a
                 # cabinet slide ALONG the drawer axis fits the drawer tags perfectly (the opening absorbs it), so a

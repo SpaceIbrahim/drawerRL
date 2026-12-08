@@ -32,7 +32,7 @@ class KortexStateProvider(RobotStateProvider):
         try:
             from kortex_api.autogen.client_stubs.BaseClientRpc import BaseClient
             from kortex_api.autogen.client_stubs.BaseCyclicClientRpc import BaseCyclicClient
-            from kortex_api.autogen.messages import Base_pb2, Session_pb2
+            from kortex_api.autogen.messages import Session_pb2
             from kortex_api.RouterClient import RouterClient
             from kortex_api.SessionManager import SessionManager
             from kortex_api.TCPTransport import TCPTransport
@@ -53,7 +53,6 @@ class KortexStateProvider(RobotStateProvider):
         info.connection_inactivity_timeout = 2000
         self._session = SessionManager(self._router)
         self._session.CreateSession(info)
-        self._Base_pb2 = Base_pb2
         self.base = BaseClient(self._router)
         self.cyclic = BaseCyclicClient(self._router)
 
@@ -75,17 +74,7 @@ class KortexStateProvider(RobotStateProvider):
                                      b.tool_pose_theta_x, b.tool_pose_theta_y, b.tool_pose_theta_z)
         grip = 0.0
         try:
-            grip = 1.0 - fb.interconnect.gripper_feedback.motor[0].position / 100.0   # Kortex Gen3: 0 open .. 100 closed
+            grip = 1.0 - fb.interconnect.gripper_feedback.motor[0].position / 100.0   # Kortex: 0 open .. 100 closed
         except (AttributeError, IndexError):
-            # Gen3 Lite reports the gripper via GetMeasuredGripperMovement (0 open .. 1 closed)
-            pb2 = getattr(self, "_Base_pb2", None)
-            if pb2 is not None and hasattr(self, "base"):
-                try:
-                    req = pb2.GripperRequest()
-                    req.mode = pb2.GRIPPER_POSITION
-                    meas = self.base.GetMeasuredGripperMovement(req)
-                    if len(meas.finger):
-                        grip = 1.0 - float(meas.finger[0].value)
-                except Exception:
-                    pass
+            pass
         return RobotState(q[:6], dq[:6], grip, T, time.time())

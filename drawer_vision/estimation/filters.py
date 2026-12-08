@@ -27,11 +27,10 @@ class GatedEMA:
             return self._out()
         if np.linalg.norm(x - self.value) > self.max_jump:
             self._pending.append(x)
-            if len(self._pending) >= self.confirm:
-                tail = self._pending[-self.confirm:]
-                if max(np.linalg.norm(p - tail[0]) for p in tail[1:]) < self.max_jump:
-                    self.value = np.mean(tail, axis=0)
-                    self._pending = []
+            if len(self._pending) >= self.confirm and \
+                    np.linalg.norm(self._pending[-1] - self._pending[0]) < self.max_jump:
+                self.value = np.mean(self._pending, axis=0)
+                self._pending = []
             return self._out()
         self._pending = []
         self.value = self.alpha * x + (1 - self.alpha) * self.value

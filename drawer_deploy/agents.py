@@ -43,18 +43,18 @@ class PolicyAgent(Agent):
     """A policy trained by scripts/train.py (model + observation normalisation + frozen configs)."""
     name = "policy"
 
-    def __init__(self, run_dir, which: str = "best", device: str = "cpu", overrides=None):
+    def __init__(self, run_dir, which: str = "best", device: str = "cpu"):
         from stable_baselines3 import PPO, SAC, TD3
         run = Path(run_dir)
         self.run_dir = run
-        self.env_cfg = load_run_env_cfg(run, overrides)
+        self.env_cfg = load_run_env_cfg(run)
         algo = {"SAC": SAC, "PPO": PPO, "TD3": TD3}[load_yaml(run / "configs/train.yaml")["algorithm"]]
         sub = "" if which == "final" else "best/"
         model_path = run / ("final_model.zip" if which == "final" else "best/best_model.zip")
         # (v9 runs store a wall-clock learning-rate schedule; it is not needed to act, so don't unpickle it)
         self.model = algo.load(str(model_path), device=device,
                                custom_objects={"buffer_size": 1, "learning_rate": 0.0, "lr_schedule": lambda _: 0.0})
-        self.include = list(self.env_cfg["task"]["observation"]["include"])
+        self.include = self.env_cfg["task"]["observation"]["include"]
         self.n_act = self.model.action_space.shape[0]
         self.obs_rms, self.clip, self.eps = None, 10.0, 1e-8
         vn = run / f"{sub}vecnormalize.pkl"
@@ -69,13 +69,7 @@ class PolicyAgent(Agent):
         # same state dict (drawer_rl/base_controller.py), exactly as in training (DrawerEnv.compose_action)
         rcfg = self.env_cfg["task"].get("residual") or {}
         self.base = ScriptedBase(self.env_cfg["task"], rcfg.get("base")) if rcfg.get("enabled") else None
-        if self.base is None:
-            self.include = [k for k in self.include if k not in ("base_action", "base_phase")]
         self.residual_scale = float(rcfg.get("scale", 0.5))
-
-    def set_speed_scale(self, scale: float) -> None:
-        if self.base is not None:
-            self.base.set_speed_scale(scale)
 
     def reset(self) -> None:
         self.last_action = np.zeros(self.n_act, np.float32)
@@ -90,7 +84,6 @@ class PolicyAgent(Agent):
         expected = self.model.observation_space.shape[0]
         if obs.shape[0] != expected:
             raise ValueError(f"observation has {obs.shape[0]} values, the policy expects {expected}")
-        obs = np.nan_to_num(obs, nan=0.0, posinf=0.0, neginf=0.0)
         if self.obs_rms is not None:
             obs = np.clip((obs - self.obs_rms.mean) / np.sqrt(self.obs_rms.var + self.eps), -self.clip, self.clip)
         return obs.astype(np.float32)
@@ -98,7 +91,7 @@ class PolicyAgent(Agent):
     def act(self, state: dict) -> np.ndarray:
         if self.base is None:
             a, _ = self.model.predict(self.observation(state), deterministic=True)
-            self.last_action = np.clip(np.asarray(a, np.float32), -1.0, 1.0)
+            self.last_action = np.asarray(a, np.float32)
             return self.last_action.copy()
         s = dict(state)
         base = self.base.act(s)                        # once per control step, like the training env
@@ -134,7 +127,6 @@ class ScriptedAgent(Agent):
                       "insert_timeout_s": 4.0})
         c.update(cfg or {})
         self.c = c
-        self._speed_scale = 1.0
         self.kp = float(cc.get("velocity_kp", 2.0))
         self.step, self.rot_step = cc["ee_max_step"], cc.get("ee_max_rot_step", 0.05)
         self.has_yaw = cc["ee_rotation_actions"] == "yaw"
@@ -142,9 +134,6 @@ class ScriptedAgent(Agent):
         self.dt = 1.0 / cc["frequency_hz"]
         self.target_opening = env_cfg["task"]["episode"]["success_opening"]
         self.reset()
-
-    def set_speed_scale(self, scale: float) -> None:
-        self._speed_scale = max(0.05, float(scale))
 
     def reset(self) -> None:
         self.phase, self.t_phase, self.retries = "approach", 0, 0
@@ -159,10 +148,8 @@ class ScriptedAgent(Agent):
 
     def act(self, s: dict) -> np.ndarray:
         c = self.c
-        tcp, handle = np.asarray(s["tcp_pos"], float), np.asarray(s["handle_pos"], float)
-        axis = np.asarray(s["drawer_axis"], float)
-        axis = axis / max(float(np.linalg.norm(axis)), 1e-9)
-        lead = np.asarray(s["target_lead"], float)
+        tcp, handle, axis = s["tcp_pos"], s["handle_pos"], s["drawer_axis"]
+        lead = s["target_lead"]
         a = np.zeros(self.n_act, np.float32)
         grip = 1.0
         self.t_phase += 1
@@ -179,9 +166,10 @@ class ScriptedAgent(Agent):
             k = 1.0
 
         def toward(goal, speed=1.0):
-            v = (k * (goal - tcp) / self.step + relax) if self.velocity else (k * (goal - tcp) / self.step)
-            n = float(np.max(np.abs(v)))
-            return v * (speed / n) if n > speed else v
+            if self.velocity:   # speed = speed_gain x distance; cancelling the lead stops the controller's own
+                #                 feedback from integrating into an overshoot
+                return np.clip(k * (goal - tcp) / self.step + relax, -speed, speed)
+            return np.clip(k * (goal - tcp) / self.step, -speed, speed)
 
         if self.phase == "approach":                            # line up in front of the handle
             goal = handle + axis * c["standoff"]
@@ -200,11 +188,11 @@ class ScriptedAgent(Agent):
             else:
                 self._blocked = self._blocked + 1 if float(lead @ -axis) > 0.6 * 1.5 * self.step else 0
             if np.linalg.norm(goal - tcp) < c["insert_tol"] or self._blocked > 4 \
-                    or self.t_phase * self.dt > c["insert_timeout_s"] / self._speed_scale:
+                    or self.t_phase * self.dt > c["insert_timeout_s"]:
                 self._go("grasp")
         elif self.phase == "grasp":                             # close; stay limp so the fingers centre the hand
             grip, a[:3] = -1.0, np.clip(relax, -1, 1)
-            if self.t_phase * self.dt > c["grasp_wait_s"] / self._speed_scale:
+            if self.t_phase * self.dt > c["grasp_wait_s"]:
                 self._go("pull")
         elif self.phase in ("pull", "hold"):
             grip = -1.0
@@ -223,16 +211,15 @@ class ScriptedAgent(Agent):
                     self._go("hold")
                 # motion only along the drawer axis; everything across it is relaxed
                 relax_perp = relax - axis * float(relax @ axis)
-                a[:3] = relax_perp + axis * along
+                a[:3] = np.clip(relax_perp + axis * along, -1, 1)
         else:                                                   # failed: stand still, gripper open
-            a[:3] = relax
+            a[:3] = np.clip(relax, -1, 1)
         if self.has_yaw:
             holding = self.velocity and self.phase in ("grasp", "pull", "hold")
             a[3] = 0.0 if holding else float(np.clip(k * yaw_err / self.rot_step, -1, 1))
         if task_yaw:                                            # base-frame motion -> task-frame action
-            cs, sn = np.cos(task_yaw), np.sin(task_yaw)
-            a[:3] = np.array([[cs, sn, 0.0], [-sn, cs, 0.0], [0.0, 0.0, 1.0]]) @ a[:3]
-        a[:3] = np.clip(a[:3], -1.0, 1.0)
+            c, s_ = np.cos(task_yaw), np.sin(task_yaw)
+            a[:3] = np.clip(np.array([[c, s_, 0.0], [-s_, c, 0.0], [0.0, 0.0, 1.0]]) @ a[:3], -1, 1)
         a[-1] = grip
         return a
 

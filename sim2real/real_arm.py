@@ -53,15 +53,11 @@ def _kortex(fn, *args):
         raise          # s, maximum wait for a Kortex action (as in the lab demo.py)
 
 
-def check_for_end_or_abort(e, Base_pb2, outcome: dict | None = None):
+def check_for_end_or_abort(e, Base_pb2):
     """Closure that sets ``e`` on an END or ABORT action notification (lab demo.py)."""
     def check(notification, e=e):
-        name = Base_pb2.ActionEvent.Name(notification.action_event)
-        print("EVENT : " + name)
+        print("EVENT : " + Base_pb2.ActionEvent.Name(notification.action_event))
         if notification.action_event in (Base_pb2.ACTION_END, Base_pb2.ACTION_ABORT):
-            if outcome is not None:
-                outcome["event"] = notification.action_event
-                outcome["ok"] = notification.action_event == Base_pb2.ACTION_END
             e.set()
     return check
 
@@ -213,8 +209,7 @@ class KortexArm:
 
     def _run_action(self, execute) -> bool:
         e = threading.Event()
-        outcome = {"ok": False}
-        notification_handle = self.base.OnNotificationActionTopic(check_for_end_or_abort(e, self.Base_pb2, outcome),
+        notification_handle = self.base.OnNotificationActionTopic(check_for_end_or_abort(e, self.Base_pb2),
                                                                   self.Base_pb2.NotificationOptions())
         try:
             _kortex(execute)
@@ -224,7 +219,7 @@ class KortexArm:
         if not finished:
             print("Timeout on action notification wait")
             self.stop()
-        return bool(finished and outcome["ok"])
+        return finished
 
     def move_to(self, q) -> bool:
         """Angular action movement to joint angles ``q`` (rad), like the lab's

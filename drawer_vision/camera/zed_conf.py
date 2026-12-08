@@ -17,11 +17,8 @@ _RES = {"2K": (2208, 1242), "FHD": (1920, 1080), "HD": (1280, 720), "VGA": (672,
 
 
 def load_zed_conf(path, resolution: str = "HD", eye: str = "LEFT") -> CameraIntrinsics:
-    p = resolve_path(path)
-    if not p.exists():
-        raise FileNotFoundError(p)
     cp = configparser.ConfigParser()
-    cp.read(p)
+    cp.read(resolve_path(path))
     sec = f"{eye}_CAM_{resolution}"
     if sec not in cp:
         raise KeyError(f"section [{sec}] not in {path}; available: {cp.sections()}")

@@ -8,14 +8,9 @@ from drawer_rl.config import load_env_config, load_yaml
 from drawer_rl.env import DrawerEnv
 from drawer_rl.rewards import DrawerReward
 
-# v11 changed the live configs (docs/v11.md): these tests check the v10 world, frozen in runs/sac_v10/configs
-V10 = {k: f"runs/sac_v10/configs/{k}.yaml" for k in ("robot", "drawer", "scene", "task")}
-V10_SET = ["task.randomization.placement.arm_map=runs/sac_v10/configs/arm_map.yaml"]
-
-
 
 def test_v10_configs():
-    cfg = load_env_config(V10, V10_SET)
+    cfg = load_env_config()
     r, t = cfg["robot"], cfg["task"]
     assert r["start_qpos"] == [0.0, -0.28, 1.31, 0.0, -1.05, 0.0] and r["start_turn_to_drawer"] is False
     assert t["randomization"]["start_mode"] == "fixed"
@@ -28,7 +23,7 @@ def test_v10_configs():
 
 
 def test_episodes_start_at_home_with_the_drawer_closed_in_range():
-    e = DrawerEnv(config_paths=V10, overrides=V10_SET + ["robot.start_qpos_noise=0"])
+    e = DrawerEnv(overrides=["robot.start_qpos_noise=0"])
     for s in range(8):
         _, info = e.reset(seed=s)
         assert np.allclose(e.data.qpos[e.arm_qadr], e.q_start, atol=0.03)     # (50 settling steps)
@@ -39,7 +34,7 @@ def test_episodes_start_at_home_with_the_drawer_closed_in_range():
 
 
 def test_impact_penalty_grows_with_force():
-    cfg = load_env_config(V10, V10_SET)["task"]
+    cfg = load_env_config()["task"]
     rw = DrawerReward(cfg["reward"], cfg["episode"]["success_opening"])
     assert rw.w["impact"] > 0
     term = lambda f: (rw.impact_free <= f) * (f - rw.impact_free) / rw.impact_scale   # noqa: E731
@@ -48,7 +43,7 @@ def test_impact_penalty_grows_with_force():
 
 def test_training_ranges_cover_the_lab():
     """docs/v10.md 'Set up for training': the ranges the lab measured, the grasp on the bar's centre."""
-    t = load_env_config(V10, V10_SET)["task"]
+    t = load_env_config()["task"]
     rnd = t["randomization"]
     assert rnd["gripper_force_scale"] == [0.9, 1.2]        # the real gripper held the lab drawer (2026-11-23)
     assert rnd["slide_friction_scale"] == [0.6, 10.0]      # 1.8-30 N: the lab drawer needed ~27 N

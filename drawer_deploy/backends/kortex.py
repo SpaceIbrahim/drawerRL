@@ -92,49 +92,19 @@ class KortexBackend(RobotBackend):
                 s = self._reader.read(gripper=False)
                 if n % self.gripper_poll_every == 0:
                     g = self._reader.get_gripper()
-                    if g is not None and np.isfinite(g):
-                        grip = 1.0 - float(g)                # hold last valid reading on transient missed polls
+                    grip = np.nan if g is None else 1.0 - g
                 n += 1
                 n_rate += 1
                 st = self._convert(s, grip)
                 with self._lock:
                     self._latest = st
                 if self._moving and time.time() - self._t_cmd > self.watchdog_s:
-                    # The control loop stopped sending (hung / crashed) while the arm was moving: Kortex keeps
-                    # the last joint speeds until told otherwise.  Try the commanding session (owns control) AND
-                    # the reader session (in case self.arm's socket is wedged), and report loudly if neither succeeds.
+                    # the control loop stopped sending (hung / crashed) while the arm was moving: Kortex keeps
+                    # the last joint speeds until told otherwise, so stop it from this connection
                     self._moving = False
                     self.watchdog_trips += 1
-                    stopped, errs = False, []
-                    try:
-                        self._reader.stop(quiet=False)
-                        stopped = True
-                    except Exception as ex:  # noqa: BLE001
-                        errs.append(f"reader: {ex}")
-                    if self.arm is not None:
-                        arm_res = {"ok": False, "err": None}
-
-                        def _stop_cmd():
-                            try:
-                                self.arm.stop(quiet=False)
-                                arm_res["ok"] = True
-                            except Exception as ex:  # noqa: BLE001
-                                arm_res["err"] = str(ex)
-
-                        th = threading.Thread(target=_stop_cmd, name="kortex-watchdog-stop", daemon=True)
-                        th.start()
-                        th.join(timeout=0.5)
-                        if arm_res["ok"]:
-                            stopped = True
-                        elif arm_res["err"]:
-                            errs.append(f"cmd: {arm_res['err']}")
-                        else:
-                            errs.append("cmd: stop timed out")
-                    if stopped:
-                        print(f"  ! WATCHDOG: no command for {self.watchdog_s:.1f} s -- arm stopped", flush=True)
-                    else:
-                        print(f"  ! WATCHDOG: FAILED to stop arm after {self.watchdog_s:.1f} s ({'; '.join(errs)}) "
-                              "-- HIT E-STOP!", flush=True)
+                    self._reader.stop(quiet=True)
+                    print(f"  ! WATCHDOG: no command for {self.watchdog_s:.1f} s -- arm stopped", flush=True)
                 if time.time() - t_rate >= 2.0:
                     self.feedback_hz, t_rate, n_rate = n_rate / (time.time() - t_rate), time.time(), 0
             except Exception as e:  # noqa: BLE001 - report it through read() / connect()
@@ -170,17 +140,13 @@ class KortexBackend(RobotBackend):
             raise ValueError("the real arm is velocity-commanded: the controller must supply joint speeds v "
                              "(task.control.actuation: velocity)")
         v = np.asarray(v, float) * self.speed_gain
-        if not np.all(np.isfinite(v)):
-            self.stop()
-            raise ValueError(f"non-finite joint speed command: {v}")
         self.arm.send_joint_speeds(v)
         self._t_cmd = time.time()
         self._moving = bool(np.any(v != 0))
-        if np.isfinite(gripper_open):
-            g = float(np.round(np.clip(gripper_open, 0, 1) * self.gripper_steps) / self.gripper_steps)
-            if self._last_grip_sent is None or g != self._last_grip_sent:
-                self.arm.send_gripper(g)
-                self._last_grip_sent = g
+        g = float(np.round(np.clip(gripper_open, 0, 1) * self.gripper_steps) / self.gripper_steps)
+        if self._last_grip_sent is None or g != self._last_grip_sent:
+            self.arm.send_gripper(g)
+            self._last_grip_sent = g
 
     def tick(self) -> None:
         self.ticks += 1
@@ -199,7 +165,6 @@ class KortexBackend(RobotBackend):
     def stop(self) -> None:
         self._t_next = None
         self._moving = False
-        self._last_grip_sent = None                    # re-send gripper command on the next attempt
         if self.arm is None:
             return
         for attempt in range(3):

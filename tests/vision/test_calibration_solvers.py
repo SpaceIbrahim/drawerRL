@@ -26,7 +26,7 @@ def make_hand_eye_samples(n=15, noise_mm=0.0, noise_deg=0.0, seed=0):
     return A, B
 
 
-@pytest.mark.parametrize("solver", ["TSAI", "PARK", "HORAUD", "DANIILIDIS", "SHAH", "LI"])
+@pytest.mark.parametrize("solver", ["TSAI", "PARK", "HORAUD", "DANIILIDIS", "SHAH", "LI", "RAY"])
 def test_hand_eye_exact(solver):
     A, B = make_hand_eye_samples()
     r = solve_eye_to_hand(A, B, solver)
@@ -41,6 +41,19 @@ def test_hand_eye_noisy():
     r = solve_best(A, B)
     assert np.linalg.norm(r.T_base_cam.t - T_BASE_CAM.t) < 0.006
     assert rotation_angle_deg(r.T_base_cam.R, T_BASE_CAM.R) < 0.6
+
+
+def test_hand_eye_ray_immune_to_pnp_depth_bias():
+    """Systematic PnP distance overestimation (e.g. printed tag 3% small) biases PARK by >15 mm, but RAY is exact."""
+    A, B = make_hand_eye_samples(20, noise_mm=0.0, noise_deg=0.0, seed=2)
+    B_biased = [Transform(b.R, b.t * 1.03) for b in B]
+    r_park = solve_eye_to_hand(A, B_biased, "PARK")
+    r_ray = solve_eye_to_hand(A, B_biased, "RAY")
+    assert np.linalg.norm(r_park.T_base_cam.t - T_BASE_CAM.t) > 0.015
+    assert np.linalg.norm(r_ray.T_base_cam.t - T_BASE_CAM.t) < 1e-3
+    assert rotation_angle_deg(r_ray.T_base_cam.R, T_BASE_CAM.R) < 0.05
+    assert np.linalg.norm(r_ray.T_ee_tag.t - T_EE_TAG.t) < 1e-3
+    assert r_ray.extra["pnp_depth_scale"] == pytest.approx(1.0 / 1.03, abs=1e-3)
 
 
 def test_touch_points_with_outlier():

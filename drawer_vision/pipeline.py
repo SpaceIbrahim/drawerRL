@@ -48,7 +48,6 @@ class VisionPipeline:
 
         # extrinsics: camera pose in the robot base frame
         self.extrinsics_result = None
-        from_file = False
         if isinstance(extrinsics, Transform):
             self.T_base_cam_fixed = extrinsics
         elif isinstance(extrinsics, ExtrinsicsResult):
@@ -57,51 +56,18 @@ class VisionPipeline:
             try:
                 self.extrinsics_result = ExtrinsicsResult.load(p["extrinsics_file"])
                 self.T_base_cam_fixed = self.extrinsics_result.T_base_cam
-                from_file = True
             except FileNotFoundError:
                 log.warning("no extrinsics file yet (%s)", p["extrinsics_file"])
                 self.T_base_cam_fixed = None
         else:
             self.T_base_cam_fixed = None
 
-        # 2026-12-01: a measured correction of the calibrated camera POSITION (base frame, m), null = none.  Shifting
-        # the camera shifts everything it sees -- cabinet, handle, placement, task frame -- by the same vector.  For a
-        # camera error measured with the arm (fingertips vs drawer face at a known pose); the closed reference records
-        # it and the provenance check refuses a reference made with a different one.
-        off = p.get("extrinsics_offset_m")
-        self.extrinsics_offset = None if off is None else np.asarray(off, float).reshape(3)
-        # the offset belongs to ONE calibration: after a recalibration it is not applied and the provenance check
-        # stops the run until it is re-measured (or set to null)
-        self.extrinsics_offset_stale = None
-        if self.extrinsics_offset is not None and (not from_file or self.cfg["camera"].get("source") == "mujoco"):
-            # measured against the calibration FILE on the real camera: not for a calibration handed in directly
-            # (tests, sim truth) or the simulated camera, which has its own truth
-            self.extrinsics_offset = None
-        for_cal = p.get("extrinsics_offset_for")
-        if (self.extrinsics_offset is not None and for_cal and self.extrinsics_result is not None
-                and str(for_cal) != str(self.extrinsics_result.created)):
-            self.extrinsics_offset_stale = (f"pipeline.extrinsics_offset_m was measured for the calibration of "
-                                            f"{for_cal}, the current one is {self.extrinsics_result.created}: "
-                                            "re-measure it (docs/lab_procedure.md) or set it to null")
-            log.warning(self.extrinsics_offset_stale)
-            self.extrinsics_offset = None
-        if self.extrinsics_offset is not None and self.T_base_cam_fixed is not None:
-            T = self.T_base_cam_fixed
-            self.T_base_cam_fixed = Transform(T.R, T.t + self.extrinsics_offset)
-            log.warning("camera position corrected by %s mm (pipeline.extrinsics_offset_m)",
-                        np.round(self.extrinsics_offset * 1000, 1).tolist())
         if scene_state is None and load_files:
             scene_state = SceneState.load(p["scene_state_file"])
         self.scene_state = scene_state
         # v9 "scene_model": static cabinet pose + tracked opening, tags and depth fused (estimation/scene_model.py);
-        # "scene_model_gripper": the same, plus the gripper tag (id 20) as a moving reference next to the handle: the
-        #   camera's error there is measured on the tag and removed from the handle (estimation/gripper_tag.py);
         # "tags": the v8 per-frame 6-DoF tag fusion (estimation/drawer_state.py)
-        self.estimator_name = p.get("estimator", "tags")
-        if self.estimator_name not in ("scene_model", "scene_model_gripper", "tags"):
-            raise ValueError(f"pipeline.estimator must be scene_model | scene_model_gripper | tags, "
-                             f"not {self.estimator_name!r}")
-        self.scene_model = self.estimator_name in ("scene_model", "scene_model_gripper")
+        self.scene_model = p.get("estimator", "tags") == "scene_model"
         if self.scene_model:
             from .estimation.scene_model import SceneModelEstimator
             self.estimator = SceneModelEstimator(self.layout, p, self.cfg["env"]["drawer"],
@@ -111,9 +77,6 @@ class VisionPipeline:
             self.estimator = DrawerStateEstimator(self.layout, p, scene_state.T_base_cabinet if scene_state else None)
         self.T_base_cam = self.T_base_cam_fixed
         self._occluders = None          # arm boxes (robot base frame), set by the deploy loop
-        self.gripper, self.gripper_offset, self.gripper_problems = None, {}, []
-        if self.estimator_name == "scene_model_gripper":
-            self._init_gripper(load_files)
         self._frame_n = 0
         self._roi_expected: set[int] = set()
 
@@ -155,9 +118,7 @@ class VisionPipeline:
                                              opening_from_depth)
         use_depth = self.pcfg.get("scene_model", {}).get("use_depth", True) if use_depth is None else use_depth
         model = CabinetModel(self.layout, self.cfg["env"]["drawer"])
-        min_side = float(self.pcfg["quality"].get("min_side_px", 15.0))
-        fix_z = (self.pcfg.get("scene_model") or {}).get("fix_z")
-        est = CabinetEstimator(model, use_depth=use_depth, min_side_px=min_side, fix_z=fix_z)
+        est = CabinetEstimator(model, use_depth=use_depth)
         frames = []
         for _ in range(n):
             f = self.camera.read()
@@ -190,7 +151,6 @@ class VisionPipeline:
             if vals:
                 extra["depth_opening_bias_m"] = float(np.median(vals))
                 stats["depth_opening_bias_mm"] = round(float(np.median(vals)) * 1000, 1)
-        extra["extrinsics_offset_m"] = None if self.extrinsics_offset is None else self.extrinsics_offset.round(4).tolist()
         state = SceneState(T, extrinsics_created=extrinsics_created, extra=extra)
         self.set_scene_state(state)
         return state, stats
@@ -217,12 +177,6 @@ class VisionPipeline:
         if e is not None:
             out.update(extrinsics_created=e.created, extrinsics_method=e.method, extrinsics_residual_mm=e.residual_mm,
                        extrinsics_depth_refined=e.extra.get("depth_refined"), camera_serial=e.camera_serial)
-        if self.gripper is not None:
-            g = self.gripper_offset
-            out.update(gripper_tag_file=str((p.get("gripper_tag") or {}).get("offset_file", "calibration/gripper_tag.yaml")),
-                       gripper_tag_created=g.get("created"), gripper_tag_extrinsics=g.get("extrinsics_created"),
-                       gripper_tag_residual_mm=g.get("residual_mm"),
-                       gripper_tag_mode=self.gripper.c["correct"])
         if sc is not None:
             out.update(scene_created=sc.created, scene_extrinsics_created=sc.extrinsics_created,
                        scene_estimator=sc.extra.get("estimator", "tags"), depth_scale=sc.extra.get("depth_scale"),
@@ -264,16 +218,7 @@ class VisionPipeline:
             if pc.get("require_scene_matches_extrinsics", True) and e is not None and sc.extrinsics_created != e.created:
                 probs.append(f"the closed-drawer reference ({sc.created}) was recorded with calibration "
                              f"'{sc.extrinsics_created or '?'}', not the current one ({e.created}): re-run setup_scene.py")
-            if self.extrinsics_offset_stale:
-                probs.append(self.extrinsics_offset_stale)
-            ref_off = sc.extra.get("extrinsics_offset_m")
-            cur_off = None if self.extrinsics_offset is None else self.extrinsics_offset.round(4).tolist()
-            if (ref_off is None) != (cur_off is None) or (ref_off is not None and
-                                                          not np.allclose(ref_off, cur_off, atol=5e-4)):
-                probs.append(f"the closed-drawer reference was recorded with camera offset {ref_off}, the pipeline now "
-                             f"uses {cur_off} (pipeline.extrinsics_offset_m): re-run setup_scene.py")
             est = self.pcfg.get("estimator", "tags")
-            est = "scene_model" if est == "scene_model_gripper" else est        # same closed-drawer reference
             if sc.extra.get("estimator", "tags") != est:
                 probs.append(f"the closed-drawer reference was recorded for the '{sc.extra.get('estimator', 'tags')}' "
                              f"estimator, the pipeline runs '{est}': re-run setup_scene.py")
@@ -290,7 +235,6 @@ class VisionPipeline:
                     and (self.pcfg.get("scene_model") or {}).get("depth_scale_correction", True)
                     and "depth_scale" not in sc.extra):
                 warns.append("the reference has no depth scale (recorded before 2026-11-23): re-run setup_scene.py")
-        probs += list(self.gripper_problems)
         if not pc.get("enforce", True):
             warns, probs = probs + warns, []
         return probs, warns
@@ -298,36 +242,6 @@ class VisionPipeline:
     def set_occluders(self, boxes) -> None:
         """The arm's link boxes (list of (8, 3) corners, robot base frame) for the next frame, or None."""
         self._occluders = boxes
-
-    def _init_gripper(self, load_files: bool) -> None:
-        """The gripper-tag reference: tag 20's offset on the hand from ``gripper_tag.T_tcp_tag`` (tests, simulation)
-        or ``gripper_tag.offset_file`` (scripts/vision/fit_gripper_tag.py, refused if fitted with another
-        calibration)."""
-        from .estimation.gripper_tag import GripperTagCorrector, load_tag_offset
-        gc = dict(self.pcfg.get("gripper_tag") or {})
-        if self.layout.gripper is None:
-            raise ValueError("estimator scene_model_gripper needs markers.yaml gripper_marker")
-        T = None
-        if gc.get("T_tcp_tag") is not None:
-            T = Transform.from_dict(gc["T_tcp_tag"])
-            self.gripper_offset = {"source": "config"}
-        elif load_files:
-            created = self.extrinsics_result.created if self.extrinsics_result is not None else None
-            T, self.gripper_offset, self.gripper_problems = load_tag_offset(
-                gc.get("offset_file", "calibration/gripper_tag.yaml"), created)
-        else:
-            self.gripper_problems = ["no gripper tag offset (gripper_tag.T_tcp_tag)"]
-        face = abs(float(self.layout.frames.handle_in_front[0]))       # bar centre in front of the drawer face
-        self.gripper = GripperTagCorrector(gc, T, self.layout.gripper.id, face)
-
-    def set_gripper_pose(self, T_base_tcp: Transform | None, speed: float | None = None) -> None:
-        """The hand's TCP pose (robot base frame, kinematic twin) at the capture time of the next image, and its speed
-        (m/s).  Only used by the scene_model_gripper estimator."""
-        if self.gripper is not None:
-            self.gripper.set_arm_pose(T_base_tcp, speed)
-
-    def gripper_report(self) -> dict | None:
-        return None if self.gripper is None else {**self.gripper.report(), "problems": list(self.gripper_problems)}
 
     def _arm_mask(self, frame: Frame):
         oc = self.pcfg.get("occlusion") or {}
@@ -355,12 +269,6 @@ class VisionPipeline:
         pts = [m.tag_corners(spec, float(np.clip(o, lo, hi))) for spec in m.specs.values() if spec.T_parent_tag is not None
                for o in (s - ds, s + ds)]
         pts += [m.tag_corners(spec) for spec in m.cab_specs.values() if spec.T_parent_tag is not None]
-        pred = self.gripper.predicted_tag() if self.gripper is not None else None
-        if pred is not None:                         # the gripper tag, when it is near the handle (where it is used)
-            h = est.T_base_cab_ref @ m.handle(float(np.clip(s, lo, hi)))
-            if np.linalg.norm(pred.t - h) < float(self.gripper.c["max_range_m"]) + 0.1:
-                corners = pred @ self.layout.gripper.object_points()
-                pts.append(est.T_base_cab_ref.inv() @ corners)
         if not pts:
             return None
         P = (self.T_base_cam.inv() @ est.T_base_cab_ref) @ np.vstack(pts)
@@ -392,9 +300,6 @@ class VisionPipeline:
                 pri[d.id] = R_cam_base @ T_cab.R @ d.T_parent_tag.R      # drawer front axes = cabinet axes
             for c in self.layout.cabinet_tags or ([self.layout.cabinet] if self.layout.cabinet else []):
                 pri[c.id] = R_cam_base @ T_cab.R @ c.T_parent_tag.R
-        pred = self.gripper.predicted_tag() if self.gripper is not None else None
-        if pred is not None:                         # the arm says how tag 20 is turned: resolves a flipped pose
-            pri[self.layout.gripper.id] = R_cam_base @ pred.R
         return pri
 
     # -------------------------------------------------------------------- run
@@ -404,12 +309,11 @@ class VisionPipeline:
         roi = self._roi(frame)
         dets = self.detector.detect_and_estimate(frame.image, frame.intrinsics, self._priors(), roi)
         if roi is not None and not ({d.id for d in dets} & self._roi_expected):
-            roi = None                                   # lost the drawer tags in the window: search the whole image
+            roi = None                                   # lost them in the window: search the whole image now
             dets = self.detector.detect_and_estimate(frame.image, frame.intrinsics, self._priors())
         if self.scene_model:
             m = self.estimator.model
-            # Track only moving drawer tags so static cabinet tags (6, 7) cannot suppress full-frame fallback.
-            self._roi_expected = {d.id for d in dets} & set(m.specs)
+            self._roi_expected = {d.id for d in dets} & (set(m.specs) | set(m.cab_specs))
         t1 = time.perf_counter()
         arm_mask = self._arm_mask(frame)
         if self.pcfg["pose"].get("use_depth_refinement") and frame.depth is not None:
@@ -432,8 +336,6 @@ class VisionPipeline:
         if self.scene_model:
             state = self.estimator.update(dets, self.T_base_cam, frame.timestamp, frame.intrinsics, frame.depth,
                                           mask=arm_mask)
-            if self.gripper is not None:
-                state = self.gripper.apply(dets, self.T_base_cam, state)
         else:
             state = self.estimator.update(dets, self.T_base_cam, frame.timestamp)
         return PipelineOutput(frame, dets, state, self.T_base_cam, source, notes,

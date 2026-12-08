@@ -13,10 +13,12 @@ the problem well conditioned.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
+from scipy.optimize import least_squares
+from scipy.spatial.transform import Rotation
 
 from ..geometry import Transform, average_transforms, rotation_angle_deg
 
@@ -31,10 +33,11 @@ _RWHE = {"SHAH": cv2.CALIB_ROBOT_WORLD_HAND_EYE_SHAH, "LI": cv2.CALIB_ROBOT_WORL
 class HandEyeResult:
     T_base_cam: Transform
     T_ee_tag: Transform
-    residual_mm: float          # RMS of tag position disagreement across samples
+    residual_mm: float          # RMS of tag position disagreement across samples (lateral mm for RAY)
     residual_deg: float
     per_sample_mm: np.ndarray
     solver: str
+    extra: dict = field(default_factory=dict)
 
 
 def _split(Ts):
@@ -52,10 +55,61 @@ def residuals(T_base_ee: list[Transform], T_cam_tag: list[Transform], T_base_cam
     return np.array(mm), np.array(deg)
 
 
+def solve_eye_to_hand_ray(T_base_ee: list[Transform], T_cam_tag: list[Transform]) -> HandEyeResult:
+    """Projective (ray-only) eye-to-hand calibration: match normalized 2D tag-centre rays only.
+
+    Small planar ArUco tags suffer systematic PnP distance overestimation (printer scale, SUBPIX edge shrinkage,
+    oblique tilt bias: 1-4.5 % / up to 40 mm at 0.9 m in the 2026-12-01 lab data), which pulls 3D hand-eye solvers
+    (PARK/TSAI/DANIILIDIS) backward along the camera optical axis.  Matching only the normalized rays (c_x/c_z, c_y/c_z)
+    takes metric scale 100 % from the robot kinematics T_base_ee and is invariant to tag size / PnP depth bias."""
+    if len(T_base_ee) != len(T_cam_tag) or len(T_base_ee) < 5:
+        raise ValueError("need >= 5 matching (robot pose, tag pose) samples for ray-only hand-eye")
+    c = np.array([B.t for B in T_cam_tag], float)
+    if np.any(c[:, 2] <= 1e-3):
+        raise ValueError("all tag observations must lie in front of the camera (z > 0)")
+    uv = np.column_stack([c[:, 0] / c[:, 2], c[:, 1] / c[:, 2]])
+
+    T_bc0, p0, _ = position_only_solve(T_base_ee, T_cam_tag)
+    x0 = np.concatenate([Rotation.from_matrix(T_bc0.R).as_rotvec(), T_bc0.t, p0])
+
+    def _resid(x):
+        R = Rotation.from_rotvec(x[:3]).as_matrix()
+        t, pe = x[3:6], x[6:9]
+        out = np.empty(2 * len(T_base_ee), float)
+        for i, A in enumerate(T_base_ee):
+            P = R.T @ (A.R @ pe + A.t - t)
+            z = max(float(P[2]), 1e-4)
+            out[2 * i] = P[0] / z - uv[i, 0]
+            out[2 * i + 1] = P[1] / z - uv[i, 1]
+        return out
+
+    sol = least_squares(_resid, x0, loss="soft_l1", f_scale=0.002, max_nfev=400)
+    R_bc = Rotation.from_rotvec(sol.x[:3]).as_matrix()
+    t_bc, p_ee = sol.x[3:6], sol.x[6:9]
+    T_base_cam = Transform(R_bc, t_bc)
+    R_ee_tag = average_transforms([Transform(A.R.T @ R_bc @ B.R, np.zeros(3)) for A, B in zip(T_base_ee, T_cam_tag)]).R
+    T_ee_tag = Transform(R_ee_tag, p_ee)
+
+    duv = _resid(sol.x).reshape(-1, 2)
+    P_cam = np.array([R_bc.T @ (A.R @ p_ee + A.t - t_bc) for A in T_base_ee])
+    lat_mm = P_cam[:, 2] * np.linalg.norm(duv, axis=1) * 1000.0
+    _, deg = residuals(T_base_ee, T_cam_tag, T_base_cam, T_ee_tag)
+    z_ratios = P_cam[:, 2] / c[:, 2]
+    extra = {
+        "ray_rms_mrad": float(np.sqrt(np.mean(np.sum(duv ** 2, axis=1))) * 1000.0),
+        "pnp_depth_scale": float(np.median(z_ratios)),
+        "pnp_depth_bias_mm": float(np.median((P_cam[:, 2] - c[:, 2]) * 1000.0)),
+    }
+    return HandEyeResult(T_base_cam, T_ee_tag, float(np.sqrt(np.mean(lat_mm ** 2))),
+                         float(np.sqrt(np.mean(deg ** 2))), lat_mm, "RAY", extra)
+
+
 def solve_eye_to_hand(T_base_ee: list[Transform], T_cam_tag: list[Transform], solver: str = "TSAI") -> HandEyeResult:
     if len(T_base_ee) != len(T_cam_tag) or len(T_base_ee) < 3:
         raise ValueError("need >= 3 matching (robot pose, tag pose) samples")
     solver = solver.upper()
+    if solver == "RAY":
+        return solve_eye_to_hand_ray(T_base_ee, T_cam_tag)
     if solver in _HE:
         # Classic trick for eye-to-hand: feed base->gripper instead of gripper->base;
         # OpenCV's "cam2gripper" output is then cam->base.

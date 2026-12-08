@@ -35,10 +35,6 @@ class DrawerReward:
         "grasp_progress": +1, "joint_guard": -1,
         # v10: how HARD the robot presses on the cabinet, drawer front or table (per impact_scale_N above impact_free_N)
         "impact": -1,
-        # v11: the hand or fingers pressing on the cabinet / drawer front / table while NOT holding the handle (per
-        # face_contact_scale_N above face_contact_free_N; the real fingertips touched the face, lab 2026-11-25), and
-        # pulling the drawer past overpull_m (real pulls overshot to ~20 cm and the retreat hit the elbow limit)
-        "face_contact": -1, "overpull": -1,
     }
 
     def __init__(self, reward_cfg: dict, success_opening: float):
@@ -55,10 +51,6 @@ class DrawerReward:
         self.torque_free = reward_cfg.get("torque_free_fraction", 0.85)
         self.impact_free = float(reward_cfg.get("impact_free_N", 20.0))
         self.impact_scale = float(reward_cfg.get("impact_scale_N", 20.0))
-        self.face_free = float(reward_cfg.get("face_contact_free_N", 5.0))
-        self.face_scale = float(reward_cfg.get("face_contact_scale_N", 20.0))
-        self.overpull_m = float(reward_cfg.get("overpull_m", np.inf))
-        self.overpull_scale = float(reward_cfg.get("overpull_scale_m", 0.02))
         self.joint_margin_free = np.radians(reward_cfg.get("joint_limit_free_deg", 10.0))
         # v8 phase 2 (docs/v8_training_diagnosis.md): bound the two contact penalties per step with c*tanh(x/c).
         # Unbounded, a forceful opening scored BELOW hovering, so fine-tuning unlearned the task; bounded, pushing
@@ -141,17 +133,13 @@ class DrawerReward:
             * float(np.clip(1.0 - s.get("gripper_pos_true", s.get("gripper_pos", 1.0)), 0.0, 1.0)),
             "joint_guard": float(s.get("joint_guard", 0.0)),
             "impact": max(0.0, float(s.get("impact_force", 0.0)) - self.impact_free) / self.impact_scale,
-            "face_contact": 0.0 if s["grasped"] else
-            max(0.0, float(s.get("impact_force", 0.0)) - self.face_free) / self.face_scale,
-            "overpull": max(0.0, float(s["opening"]) - self.overpull_m) / self.overpull_scale
-            if s.get("overpull_active", True) else 0.0,
         }
         phi = self._closure_phi(s)
         terms["grasp_progress"] = self.shaping_gamma * phi - self._phi
         self._phi = phi
         if self.soft_cap:
             c = self.soft_cap
-            for k in ("handle_side_force", "torque_saturation", "impact", "face_contact", "overpull"):
+            for k in ("handle_side_force", "torque_saturation", "impact"):
                 terms[k] = float(c * np.tanh(terms[k] / c))
         if self.closing_scale != 1.0 and s.get("bar_enclosed", False) and not s["grasped"]:
             for k in ("handle_side_force", "torque_saturation", "finger_contact"):

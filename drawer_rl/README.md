@@ -17,9 +17,9 @@ how its actions move the arm, and how each step is scored.
 | [`controller.py`](#controllerpy) | Controller | Turns the policy's 5 action numbers into joint motion, within the real arm's limits |
 | [`rewards.py`](#rewardspy) | Reward | Scores every step: reach, grasp, pull, minus penalties |
 | [`kinematics.py`](#kinematicspy) | Maths | Rotation helpers and inverse kinematics |
-| `placement.py` | **v9 placements** | The drawer anywhere on the table: (bearing, distance, yaw, height) ↔ cabinet pose, the arm map, table fit, sampling (see [docs/v10.md](../docs/v10.md)) |
+| `placement.py` | **v9 placements** | The drawer anywhere on the table: (bearing, distance, yaw, height) ↔ cabinet pose, the arm map, table fit, sampling (see [docs/v9_generalisation.md](../docs/v9_generalisation.md)) |
 | `schedules.py` | Time-capped training | Wall-clock time budget and schedules over the fraction of it used |
-| `base_controller.py` | **v9d base controller** | The scripted reach → insert → grasp → pull, reading only the policy's state dict; the residual policy corrects it (see [docs/v10.md](../docs/v10.md)) |
+| `base_controller.py` | **v9d base controller** | The scripted reach → insert → grasp → pull, reading only the policy's state dict; the residual policy corrects it (see [docs/v9d.md](../docs/v9d.md)) |
 | `sac_variants.py` | **v9d SAC** | SAC without the entropy term in the critic target, critic warm-up, entropy-coefficient cap, pull toward zero residual |
 | `demos.py` | v9c demonstrations | Records scripted episodes and mixes them into SAC batches |
 | [`placement_map.py`](#placement_mappy) | Placement map (v6-v8) | Which drawer positions around one spot the arm can open; sampling only those |

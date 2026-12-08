@@ -33,12 +33,8 @@ tcp:
 
 # Starting configuration.  Either give `start_qpos` explicitly (6 values, rad)
 # or leave it null and the env solves IK for `start_tcp_pos` once at start-up.
-# v11 'Ready' (docs/v11.md): the open gripper straight ahead at handle height, fingers above and below the bar,
-# TCP at base (0.43, 0, 0.3325); joints (-13.6, -5.2, 131.1, 71.5, -47.8, 12.7) deg, elbow 18 deg from its limit.
-# Half the approach of Home and ~1/4 less approach torque in simulation; the real arm gets there with
-# `python -m sim2real.mirror goto rl_start`.  v10: the Kinova factory Home [0.0, -0.28, 1.31, 0.0, -1.05, 0.0]
-# (0, 344, 75, 0, 300, 0 deg; TCP at (0.44, 0.20, 0.45), gripper pointing 60 deg left).  null = IK for start_tcp_pos
-start_qpos: [-0.23736, -0.09076, 2.28813, 1.24791, -0.83427, 0.22166]
+start_qpos: [0.0, -0.28, 1.31, 0.0, -1.05, 0.0]   # v10: the Kinova factory Home pose (0, 344, 75, 0, 300, 0 deg);
+                                                   #   TCP at base (0.44, 0.20, 0.45).  null = IK for start_tcp_pos
 # v10: false = every episode starts at start_qpos exactly as given, as after the real arm's Home action.  true (v9):
 # joint 1 is turned toward the drawer's bearing first.
 start_turn_to_drawer: false

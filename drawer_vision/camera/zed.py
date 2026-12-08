@@ -20,8 +20,6 @@ class ZedCamera(CameraSource):
         self.cfg = cfg
         self._cam = None
         self._intr = None
-        self._img = None
-        self._dep = None
         self._idx = 0
 
     def open(self):
@@ -78,14 +76,6 @@ class ZedCamera(CameraSource):
         return Frame(bgr, ts, self._intr, depth, self._idx)
 
     def close(self):
-        for attr in ("_img", "_dep"):
-            mat = getattr(self, attr, None)
-            if mat is not None:
-                try:
-                    mat.free()
-                except Exception:
-                    pass
-                setattr(self, attr, None)
         if self._cam is not None:
             self._cam.close()
             self._cam = None

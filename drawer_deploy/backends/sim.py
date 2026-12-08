@@ -95,7 +95,4 @@ class SimBackend(RobotBackend):
         return {"opening": s["opening"], "grasped": bool(s["grasped"]), "handle_force_perp": s["handle_force_perp"],
                 "handle_force_par": s["handle_force_par"], "max_torque_frac": float(s["torque_frac"].max()),
                 "bad_contact": bool(s["bad_contact"]), "finger_bad_contact": bool(s["finger_bad_contact"]),
-                "joint_margin_deg": float(np.degrees(s["joint_margin"])),
-                # where the handle really is (robot base frame): to score the camera's handle estimate
-                "handle_pos": e._w2b(e.data.site_xpos[e.handle_site].copy()),
-                "drawer_axis": e.base_R.T @ (-e.data.xmat[e.drawer_body].reshape(3, 3)[:, 0])}
+                "joint_margin_deg": float(np.degrees(s["joint_margin"]))}

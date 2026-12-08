@@ -28,11 +28,8 @@ from .reference import placement_from_cabinet, record_closed_reference, sim_over
 
 class SceneSetupWizard:
     def __init__(self, vcfg: dict, interactive: bool = True, gui: bool = True, n_frames: int = 30,
-                 camera=None, sim_truth: bool = False, check_env: dict | None = None, check_env_name: str = "configs/"):
+                 camera=None, sim_truth: bool = False):
         self.cfg = vcfg
-        # step [6] judges the placement with THIS policy's training range and arm map (setup_scene.py --agent; the
-        # vision config's env is configs/, which since v11 is not the deployed v10 policy's)
-        self.check_env, self.check_env_name = check_env, check_env_name
         self.interactive = interactive
         self.n = n_frames
         self.pipe = VisionPipeline(vcfg, camera=camera)
@@ -102,14 +99,6 @@ class SceneSetupWizard:
             self.pipe.set_extrinsics(ext.T_base_cam)
         intr = self.pipe.camera.intrinsics
         self._log(check_extrinsics(ext, outs[-1].detections if outs else [], self.pipe.layout, intr))
-        # tag-10 camera pose per frame, for the check at the handle in step [6]
-        self.T_base_cam_tag10 = []
-        if ext is not None and self.pipe.layout.base:
-            from ..calibration.base_markers import T_base_cam_from_base_markers
-            for o in outs:
-                T, _, _ = T_base_cam_from_base_markers(o.detections, self.pipe.layout, intr, ext.T_base_cam)
-                if T is not None:
-                    self.T_base_cam_tag10.append(T)
         return ext is not None
 
     def step_reference(self):
@@ -209,26 +198,14 @@ class SceneSetupWizard:
         if state is None:
             return
         handle = state.T_base_cabinet @ (self.pipe.layout.frames.T_cab_front_closed @ self.pipe.layout.frames.handle_in_front)
-        axis = state.T_base_cabinet.apply_dir(self.pipe.layout.frames.open_axis_cab)
-        env = self.check_env or self.cfg["env"]
-        print(f"  (placement checked against {self.check_env_name}'s training range and arm map)")
-        self._log(check_against_training(state.T_base_cabinet, handle, env))
-        self._log(check_camera_geometry(self.pipe.T_base_cam, handle, axis))
-        # the calibration where it matters: at the handle (tag 10 vs hand-eye), and the tape check that decides
-        from ..calibration.base_markers import describe_handle_shift, handle_shift_from_base_tags
-        c = handle_shift_from_base_tags(self.pipe.T_base_cam, getattr(self, "T_base_cam_tag10", []), handle, axis)
-        st, msg = describe_handle_shift(c)
-        self._log([CheckResult("calibration at the handle", st, msg)])
-        self.report["handle_check"] = c
-        r_cm = float(np.hypot(*handle[:2]) * 100)
-        print(f"  TAPE CHECK: base centre to the middle of the handle bar, horizontally, should read {r_cm:.1f} cm. "
-              "More than 1 cm off = the camera calibration is off near the drawer (the push guard stops in the "
-              "wrong place)")
-        pc = (env["task"]["randomization"].get("placement") or {})
+        self._log(check_against_training(state.T_base_cabinet, handle, self.cfg["env"]))
+        self._log(check_camera_geometry(self.pipe.T_base_cam, handle, state.T_base_cabinet.apply_dir(
+            self.pipe.layout.frames.open_axis_cab)))
+        pc = (self.cfg["env"]["task"]["randomization"].get("placement") or {})
         if pc.get("mode") == "table":         # v9: report the placement in the training parametrisation
             from drawer_rl.placement import placement_from_cabinet as pfc
             T = state.T_base_cabinet
-            p = pfc(T.t, math.degrees(math.atan2(T.R[1, 0], T.R[0, 0])), env["drawer"], env["scene"])
+            p = pfc(T.t, math.degrees(math.atan2(T.R[1, 0], T.R[0, 0])), self.cfg["env"]["drawer"], self.cfg["env"]["scene"])
             p = {k: round(float(v), 4) for k, v in p.items()}
             print(f"  placement: {p}  (rehearse it in sim: scripts/real/rehearse.py --placement "
                   f"{p['theta_deg']} {p['r']} {p['delta_deg']} {p['dz']})")

@@ -15,7 +15,7 @@ What each script in `scripts/` does and how to run it.
     --compare generated/eval/sac_v10_base.jsonl
 ```
 
-## v9/v10 in short (drawer anywhere in front of the robot; docs/v10.md)
+## v9 in short (drawer anywhere on the table; docs/v9_generalisation.md)
 
 ```bash
 .venv/bin/python scripts/build_placement_map.py                 # arm map + table guide (after setup changes, 3 min)
@@ -38,7 +38,7 @@ What each script in `scripts/` does and how to run it.
 Run everything from the project folder with the project's Python:
 
 ```bash
-cd drawerRL
+cd /home/space/workspace/drawerRL
 ```
 
 Every command below starts with `.venv/bin/python`.
@@ -46,6 +46,13 @@ Every command below starts with `.venv/bin/python`.
 * **`--help`** on any script lists all its options.
 * **`--set key=value`** (most scripts) changes any config value for that one run, without editing the YAML files.
   Example: `--set drawer.top_drawer.slide.damping=12 task.reward.weights.grasp=2.0`.
+* **Old runs (v1–v7) need two extra overrides.** Their saved configs point at `configs/placement_map.yaml`, which
+  is now the v8 map, so they refuse to start. Add this to any script that loads an old run (`evaluate`,
+  `policy_report`, `eval_distance`, `audit_policy`, `make_media`):
+
+  ```
+  --set task.randomization.placement_map=configs/placement_map_v6.yaml task.randomization.validate_reachability=false
+  ```
 
 ## Typical order of use
 
@@ -152,10 +159,10 @@ trained in (from `runs/<run>/configs/`), loads the model and lets it control the
 .venv/bin/python scripts/evaluate.py runs/sac_real_v8 --which best --viewer
 ```
 
-The included v10 policy:
+For an old run, add the overrides from "Before you start":
 
 ```bash
-.venv/bin/python scripts/evaluate.py runs/sac_v10 --which best --viewer
+.venv/bin/python scripts/evaluate.py runs/sac_audit_fix_v7 --which best --viewer --set task.randomization.placement_map=configs/placement_map_v6.yaml task.randomization.validate_reachability=false
 ```
 
 | Option | What it does |
@@ -245,7 +252,7 @@ a summary.
 
 The same deploy loop with the real Gen3 Lite (Kortex, `drawer_deploy/backends/kortex.py`) and the real ZED 2. Run the
 stages in order, slowly at first. The full in-person procedure (setup, tags, calibration) is in
-`docs/lab_setup_runbook.md`.
+`docs/IN_PERSON_RUNBOOK.md`.
 
 ```bash
 .venv/bin/python scripts/real/run_real.py --stage probe --speed-scale 0.3     # free-space test moves, no drawer
@@ -257,7 +264,7 @@ stages in order, slowly at first. The full in-person procedure (setup, tags, cal
 
 | Option | What it does |
 |---|---|
-| `--agent runs/X` / `probe` / `scripted` | The policy (default `runs/sac_v10`), the test pattern, or the scripted fallback |
+| `--agent runs/X` / `probe` / `scripted` | The policy (default `runs/sac_real_v8k200`), the test pattern, or the scripted fallback |
 | `--stage`, `--speed-scale`, `--attempts N` | As in the rehearsal; asks before each attempt |
 | `--ip`, `-u`, `-p` | Arm address (default from `configs/vision/calibration.yaml`) and login (default admin/admin) |
 | `--deploy-set`, `--vision-set` | Override `configs/deploy.yaml` / vision config values |

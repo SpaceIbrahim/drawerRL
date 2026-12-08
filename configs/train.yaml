@@ -1,10 +1,5 @@
 # =============================================================================
-# Training configuration (Stable-Baselines3) -- v11: v10's residual RL from the 'Ready' start pose, with the push guard,
-# the real camera / fingertip errors and +-30 cm sideways in training (docs/v11.md).  One run, at most 2.5 M steps or 6 h.
-#
-#   .venv/bin/python scripts/train.py --name sac_v11
-#
-# (v10 below: the same, from the Kinova Home pose.)
+# Training configuration (Stable-Baselines3) -- v10: v9d's residual RL, from the Kinova Home pose, one 6 h run.
 #
 #   .venv/bin/python scripts/train.py --name sac_v10
 #   .venv/bin/python scripts/train.py --resume runs/sac_v10            # continues the SAME 6 h budget
@@ -34,7 +29,7 @@ algorithm: SAC              # SAC (default, sample efficient) | PPO | TD3
 time_limit_hours: 6         # v10: hard cap on the whole run (training + evaluation); saving uses the last ~5 min
                             #   (v9d: 12 h, but it plateaued after 2-3 h; the user asked whether 12 h was needed)
 time_save_margin_s: 300
-total_timesteps: 2_500_000  # v11: sac_v10's critic diverged at ~3.0 M steps (its best was at 800 k); v10: 100 M (time-limited)
+total_timesteps: 100_000_000  # effectively unlimited: the time budget ends the run (~3-4 M steps in 6 h here)
 n_envs: 5                   # parallel simulation processes (8 crashed the laptop; 7 filled RAM + swap;
                             #   audit: keep <= 5 on this laptop)
 torch_threads: 2            # CPU threads PyTorch may use in the learner process
@@ -49,10 +44,10 @@ env_configs:
   task: configs/task.yaml
 
 normalize_obs: true         # VecNormalize running mean/std on observations
-eval_every: 250_000         # v11: 400 k -> 250 k.  timesteps between evaluations (~35 min; v9d: 100 episodes each take ~3 min)
+eval_every: 400_000         # timesteps between evaluations (~35 min; v9d: 100 episodes each take ~3 min)
 eval_episodes: 100          # v9d: 40 -> 100 (sac_v9c's 70 % on 40 episodes was 62.5 % on 200)
 eval_select: success        # best model by evaluation success rate, then return
-checkpoint_every: 250_000   # v11: 500 k -> 250 k.  model + normalisation stats (kept, ~6 MB each) for picking checkpoints afterwards
+checkpoint_every: 500_000   # model + normalisation stats (kept, ~6 MB each) for picking checkpoints afterwards
 replay_buffer_every: 2_000_000   # replay buffer into one overwritten file (~0.4 GB), and at the end
 stop_after_zero_success_evals: 4 # stop early if it is clearly not learning ...
 stop_rule_after_fraction: 0.4    # ... but only after 40 % of the budget (2.4 h): the first hours can read 0 %
@@ -65,15 +60,12 @@ ent_coef_min: 0.01                      # v8 run 1's entropy coefficient collaps
 sac_options:                            # v9d: drawer_rl/sac_variants.py SACv9d (saved models load with SAC.load)
   entropy_in_target: false              # SACLite: alpha * log pi only in the actor loss, not in the TD target
   actor_warmup_steps: 50_000            # residual RL: the critic learns the base controller's value first
-  ent_coef_max: 0.3                     # sac_v9c's coefficient tripled to 0.68.  (The audit's 2.0 is untested: try it
-                                        #   in a short run on its own before a full one.)
+  ent_coef_max: 0.3                     # sac_v9c's coefficient tripled to 0.68
   zero_init_actor: true                 # residual starts at 0 = the base controller ...
   init_log_std: -2.0                    # ... with exploration std 0.14 (SB3's init: std 1 = +/- the full residual)
   explore_from_policy: true             # no uniformly random actions before learning_starts
   residual_l2: 0.05                     # actor loss + 0.05 x mean|Q| x |residual|^2: stay near the base unless the
-                                        #   critic clearly prefers otherwise (smoke run without it: residual 0.1 -> 0.7).
-                                        #   Audit 2026-11-29: this pins the residual near 0 (mean |a| 0.03-0.04 in v10/v11);
-                                        #   a weaker value (e.g. 0.005) is untested -- try it in a short run first.
+                                        #   critic clearly prefers otherwise (smoke run without it: residual 0.1 -> 0.7)
 
 curriculum:                             # static training-only settings (the schedule below changes the probabilities)
   # v10: no partly-open starts (v8-v9d: 10-25 % of episodes started 3-13 cm open, and the hand pushed those drawers

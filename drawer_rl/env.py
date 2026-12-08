@@ -187,9 +187,6 @@ class DrawerEnv(gym.Env):
         self.residual = bool(rcfg.get("enabled", False))
         self.residual_scale = float(rcfg.get("scale", 0.5))
         self.base = ScriptedBase(tc, rcfg.get("base")) if self.residual else None
-        pg = tc["control"].get("push_guard") or {}
-        self._push_guard_cfg = dict(pg) if pg.get("enabled", False) else None     # v11 (see _apply_action)
-        self.guard_engaged = False
         self.base_action = np.zeros(n_act, np.float32)
         if self.residual and not all(k in self.obs_include for k in ("base_action", "base_phase")):
             raise ValueError("task.residual.enabled needs base_action and base_phase in observation.include")
@@ -657,20 +654,7 @@ class DrawerEnv(gym.Env):
         m.actuator_forcerange[self.grip_act] = self._nom["grip_force"] * rng.uniform(*r.get("gripper_force_scale", [1, 1]))
         # constant per-episode error of the observed handle position (vision / calibration bias)
         b = r.get("handle_obs_bias_m", 0.0)
-        bd = r.get("handle_obs_bias_drawer_m")
-        if bd:
-            # v11: the error by direction in the DRAWER frame [along the opening axis, sideways, vertical].  On the
-            # real arm it was largest along the axis and in height (lab 2026-11-25: ~1 cm too far at placement 3, the
-            # cabinet fit 0.6-1.1 cm low; the camera's steep view turns a height error into a depth error)
-            mujoco.mj_kinematics(m, self.data)
-            ax = self.base_R.T @ (-self.data.xmat[self.drawer_body].reshape(3, 3)[:, 0])
-            ax[2] = 0.0
-            ax /= max(float(np.linalg.norm(ax)), 1e-9)
-            side = np.cross([0.0, 0.0, 1.0], ax)
-            u = rng.uniform(-1.0, 1.0, 3) * np.asarray(bd, float)
-            self.handle_obs_bias = u[0] * ax + u[1] * side + np.array([0.0, 0.0, u[2]])
-        else:
-            self.handle_obs_bias = rng.uniform(-b, b, 3) if b else np.zeros(3)
+        self.handle_obs_bias = rng.uniform(-b, b, 3) if b else np.zeros(3)
         # ---- v9 additions (no RNG draw unless configured, so v1-v8 seeds are unchanged) ----
         # the camera model's cabinet yaw error: the measured drawer axis is turned by this all episode, and the handle
         # with it (the v9 vision pipeline estimates the cabinet once, so its errors are constant, not per frame)
@@ -767,7 +751,6 @@ class DrawerEnv(gym.Env):
         self.steps = 0
         self.success_count = 0
         self.succeeded = False          # latched once the drawer was held open long enough
-        self._steps_since_success = 0   # v11: the over-pull penalty counts only until the deploy loop would let go
         self.reflex = False             # torque reflex fired this step (control.torque_reflex)
         self.n_reflex = 0
         self._torque_high_steps = 0     # consecutive steps with a joint at its limit (episode.torque_abort)
@@ -805,12 +788,6 @@ class DrawerEnv(gym.Env):
                 handle_b = self._w2b(d.site_xpos[self.handle_site])
                 axis_b = self.base_R.T @ (-d.xmat[self.drawer_body].reshape(3, 3)[:, 0])
             c.update_compliance(grip, self._w2b(self.tcp.pos(d)), handle_b, axis_b)
-        # v11: the deploy push guard in training too (same code, controller.push_guard), on the camera estimate the
-        # deploy loop would have: the hand stops stop_depth_m before the bar instead of driving into the drawer face
-        self.guard_engaged = False
-        if self._push_guard_cfg:
-            a, self.guard_engaged = c.push_guard(a, self._w2b(self.tcp.pos(d)), vis["handle_pos"], axis_meas_b,
-                                                 self._push_guard_cfg)
         q_target, grip = self.controller.step(a, d)
         d.ctrl[self.arm_act] = q_target
         d.ctrl[self.grip_act] = grip
@@ -841,7 +818,7 @@ class DrawerEnv(gym.Env):
         self._apply_action(self._action_queue.pop(0))
         try:
             self.advance_physics()
-        except mujoco.FatalError:  # pragma: no cover
+        except Exception:  # pragma: no cover
             pass
         self.steps += 1
         unstable = not np.all(np.isfinite(self.data.qpos))
@@ -856,8 +833,6 @@ class DrawerEnv(gym.Env):
         self.success_count = self.success_count + 1 if opened else 0
         success = self.success_count >= ep["success_hold_steps"]
         self.succeeded |= success
-        if self.succeeded:
-            self._steps_since_success += 1
         # the deploy safety layer's torque abort (drawer_deploy/safety.py): t - t_first_high >= seconds ends it
         ta = ep.get("torque_abort") or {}
         if ta.get("enabled", False):
@@ -991,9 +966,7 @@ class DrawerEnv(gym.Env):
         grasped = touching and gripper_pos <= rcfg.get("grasp_max_gripper_open", 1.0)
         opening = self._opening()
         F_par, F_perp = self._handle_loads(gl or gr)
-        # handle bar between the finger pads (optional shaping terms enclose / close_on_bar).  Kept at 12 mm in front
-        # of the bar under the push guard too: widening it to 20 mm (audit 2026-11-29 fix, reverted) paid the closing
-        # reward for the shallow fingertip grasp that slips on heavy drawers (docs/v11.md "Result").
+        # handle bar between the finger pads (optional shaping terms enclose / close_on_bar)
         rel = R_tcp.T @ (handle_w - tcp_w)
         bar_enclosed = bool(abs(rel[self.approach_idx]) < 0.012 and abs(rel[self.finger_idx]) < 0.012
                             and abs(rel[self.side_idx]) < self.bar_half_len - 0.012)
@@ -1027,10 +1000,6 @@ class DrawerEnv(gym.Env):
             "impact_force": self._impact_force(),                        # v10: N, robot against cabinet/drawer/table
             "dt": self.dt,
             "opening": opening,
-            # v11: the real deploy loop releases the handle success_hold_s (0.5 s) after success; after that the
-            # simulated hold only creeps the drawer open (~0.7 cm/s), which the real arm never does
-            "overpull_active": (not getattr(self, "succeeded", False))
-            or getattr(self, "_steps_since_success", 0) < int(self.tc["reward"].get("overpull_window_steps", 10)),
             "prev_opening": self.prev_opening,
             "action": action,
             "prev_action": prev_action,
@@ -1099,8 +1068,7 @@ class DrawerEnv(gym.Env):
                 "finger_bad_contact": bool(state["finger_bad_contact"]),
                 "handle_force_perp": state["handle_force_perp"], "handle_force_par": state["handle_force_par"],
                 "max_torque_frac": float(state["torque_frac"].max()),
-                "torque_reflex": bool(getattr(self, "reflex", False)),
-                "push_guard": bool(getattr(self, "guard_engaged", False))}
+                "torque_reflex": bool(getattr(self, "reflex", False))}
         if self.placement is not None:          # v9: where the drawer is (for per-placement evaluation)
             info.update({f"placement_{k}": v for k, v in self.placement.items()})
             info["handle_length"] = self.handle_dims["length"]

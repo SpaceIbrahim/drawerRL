@@ -33,7 +33,7 @@ class SACv9d(SAC):
         # SB3 acts uniformly at random before learning_starts.  For a residual policy that is the base + random
         # +/- scale; with this the (zero-initialised) policy acts from the first step instead.
         self.explore_from_policy = bool(explore_from_policy)
-        # Residual RL: actor loss + residual_l2 * mean|Q| * batch-mean of sum(mean_action^2), a pull toward zero residual (= the base
+        # Residual RL: actor loss + residual_l2 * mean|Q| * mean(mean_action^2), a pull toward zero residual (= the base
         # controller) scaled to the critic's magnitude like TD3+BC's (Fujimoto & Gu 2021) behaviour term.  Without it
         # the actor followed a young critic to residuals of +/-0.7 within a few thousand steps (smoke run).
         self.residual_l2 = float(residual_l2)
@@ -119,7 +119,7 @@ class SACv9d(SAC):
                 if self.residual_l2 > 0:          # on the MEAN action: the exploration noise is the entropy term's
                     mean_actions = self.actor(replay_data.observations, deterministic=True)
                     actor_loss = actor_loss + self.residual_l2 * min_qf_pi.abs().mean().detach() \
-                        * (mean_actions ** 2).sum(dim=1).mean()   # sum over action dims: what v9d-v11 trained with
+                        * (mean_actions ** 2).sum(dim=1).mean()
                 actor_losses.append(actor_loss.item())
                 self.actor.optimizer.zero_grad()
                 actor_loss.backward()

@@ -43,12 +43,8 @@ def main():
 
     if args.solve:
         A, B = P.load_hand_eye_dataset(args.solve)
-        handle, _ = P.recorded_handle(vcfg, layout)
-        res = P.solve_hand_eye_dataset(A, B, cal["extrinsics"]["hand_eye"], args.solve, handle=handle)
+        res = P.solve_hand_eye_dataset(A, B, cal["extrinsics"]["hand_eye"], args.solve)
         res.extra["depth_refined"] = P.hand_eye_dataset_depth(args.solve)
-        # no camera here: the tag-10 check at the handle needs one (auto_hand_eye.py / setup_scene.py step [6] do it)
-        _, lines = P.hand_eye_verdict(res, None, False)
-        print("\nIs this calibration good? (offline: without the tag-10 check)\n" + "\n".join(lines))
     else:
         det = ArucoDetector(layout.dictionary, vcfg["markers"].get("detector"), layout.by_id,
                             {**pcfg["pose"], "ambiguity_ratio": 1.01}, pcfg["quality"])

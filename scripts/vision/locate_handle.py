@@ -33,16 +33,13 @@ def main():
         sys.exit("needs the camera calibration and the closed-drawer reference (scripts/vision/setup_scene.py)")
     model = CabinetModel(pipe.layout, vcfg["env"]["drawer"])
     T_cab = pipe.scene_state.T_base_cabinet
-    extra = pipe.scene_state.extra or {}
-    scale = float(extra.get("depth_scale", 1.0) or 1.0)
-    bias = float(extra.get("depth_opening_bias_m", 0.0) or 0.0)
     fits = []
     with pipe:
         for _ in range(args.frames):
             f = pipe.camera.read()
             if f is None or f.depth is None:
                 continue
-            r = locate_handle(f.depth, f.intrinsics, pipe.T_base_cam, T_cab, model, scale=scale, bias=bias)
+            r = locate_handle(f.depth, f.intrinsics, pipe.T_base_cam, T_cab, model)
             if r is not None:
                 fits.append(r)
     if len(fits) < max(3, args.frames // 4):

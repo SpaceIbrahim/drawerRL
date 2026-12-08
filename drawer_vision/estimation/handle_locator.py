@@ -17,13 +17,13 @@ from .scene_model import CabinetModel, backproject, project
 
 
 def locate_handle(depth, intr, T_base_cam, T_base_cab, model: CabinetModel, band=(0.008, 0.05),
-                  step: float = 0.002, scale: float = 1.0, bias: float = 0.0) -> dict | None:
+                  step: float = 0.002) -> dict | None:
     """One frame, drawer CLOSED.  Returns the handle in the cabinet frame:
-    {"center_cab", "length", "standoff", "n"} or None.
-    ``scale`` / ``bias``: ZED depth scale and closed-face bias from ``scene_state.extra``."""
+    {"center_cab", "length", "standoff", "n"} or None."""
     if depth is None:
         return None
     ft = model.ft
+    hc = model.handle_closed
     # sample the face rectangle around the expected handle densely (cabinet frame), on the face plane
     ys = np.arange(-model.front_w / 2 + 0.01, model.front_w / 2 - 0.01, step)
     zs = np.arange(model.front_z[0] + 0.01, model.front_z[1] - 0.01, step)
@@ -38,8 +38,8 @@ def locate_handle(depth, intr, T_base_cam, T_base_cab, model: CabinetModel, band
     ok = np.isfinite(z) & (z > 0)
     if ok.sum() < 50:
         return None
-    Q = T_cam_cab.inv() @ backproject(intr, uv[ok], z[ok] / float(scale or 1.0))
-    d_front = -(Q[:, 0] + ft) - float(bias or 0.0)              # distance in front of the face (m)
+    Q = T_cam_cab.inv() @ backproject(intr, uv[ok], z[ok])
+    d_front = -(Q[:, 0] + ft)                                   # distance in front of the face (m)
     inside = (np.abs(Q[:, 1]) < model.front_w / 2 - 0.005) & (Q[:, 2] > model.front_z[0]) & (Q[:, 2] < model.front_z[1])
     sel = inside & (d_front > band[0]) & (d_front < band[1])
     if sel.sum() < 20:
@@ -50,8 +50,8 @@ def locate_handle(depth, intr, T_base_cam, T_base_cab, model: CabinetModel, band
     if len(S) < 20:
         return None
     y_lo, y_hi = np.percentile(S[:, 1], [2, 98])
-    front = -(np.percentile(S[:, 0], 5) + ft) - float(bias or 0.0)   # the most protruding surface (robust)
-    return {"center_cab": np.array([float(np.median(S[:, 0])) + float(bias or 0.0), float((y_lo + y_hi) / 2), zc]),
+    front = -(np.percentile(S[:, 0], 5) + ft)                   # the most protruding surface (robust)
+    return {"center_cab": np.array([float(np.median(S[:, 0])), float((y_lo + y_hi) / 2), zc]),
             "length": float(y_hi - y_lo), "standoff": float(front), "n": int(len(S))}
 
 

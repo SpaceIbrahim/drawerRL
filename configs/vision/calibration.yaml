@@ -40,7 +40,7 @@ extrinsics:
   frames_per_sample: 10        # frames averaged per pose / sample
   hand_eye:
     min_samples: 12
-    solver: AUTO               # AUTO (try several, keep the best) | TSAI | PARK | HORAUD | ANDREFF | DANIILIDIS | SHAH | LI
+    solver: RAY                # RAY (2D rays only, immune to PnP tag-depth bias) | AUTO | TSAI | PARK | HORAUD | ANDREFF | DANIILIDIS | SHAH | LI
     max_residual_mm: 5.0
 
 robot:                         # used to read the TCP pose during calibration

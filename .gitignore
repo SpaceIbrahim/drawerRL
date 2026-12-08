@@ -27,7 +27,6 @@ runs/sac_v10/*
 # Calibration: only the lab's camera pose and the hand-eye pose lists (everything else is recorded per session)
 calibration/*
 !calibration/extrinsics.yaml
-!calibration/gripper_tag.yaml
 !calibration/hand_eye_poses/
 
 # Docs: only the current ones

@@ -26,60 +26,6 @@ def _clip(pipeline):
     return ((getattr(pipeline, "pcfg", None) or {}).get("opening") or {}).get("clip", (-0.01, 0.35))
 
 
-def _mark_stale(st: DrawerState, meas_age: float, pipeline) -> DrawerState:
-    """Invalidate an estimate whose last good detection is older than ``filter.stale_after_s``.  ``meas_age`` is the
-    estimate's age at its image's time, BEFORE ``predicted()`` adds the image's capture-to-use delay: that delay is
-    capped on its own (``max_age_s`` / the prediction horizon), and counting it here too (review 2026-11-29) cut the
-    hold allowed for tags hidden by the gripper from 0.5 s to 0.5 s minus the camera delay.  The estimators apply the
-    same rule; this repeats it for any estimator that doesn't."""
-    stale_after = ((getattr(pipeline, "pcfg", None) or {}).get("filter") or {}).get("stale_after_s")
-    if stale_after is not None and st.valid and meas_age > float(stale_after):
-        st.valid = False
-        st.messages.append(f"drawer estimate stale ({meas_age:.2f} s)")
-    return st
-
-
-class ArmPoseHistory:
-    """The hand's TCP pose from the control loop, so the gripper-tag estimator (pipeline.yaml estimator
-    scene_model_gripper) can compare the camera's view of tag 20 with where the arm was WHEN THE IMAGE WAS TAKEN: the
-    position is interpolated between the two control ticks around the capture time (rotation: the nearer tick), and
-    the hand's speed there is reported so fast moments can be skipped."""
-
-    def __init__(self, maxlen: int = 128, max_gap_s: float = 0.1):
-        import collections
-        self._h = collections.deque(maxlen=maxlen)
-        self.max_gap_s = float(max_gap_s)
-
-    def add(self, t: float, pos, R) -> None:
-        self._h.append((float(t), np.asarray(pos, float).copy(), np.asarray(R, float).copy()))
-
-    def clear(self) -> None:
-        self._h.clear()
-
-    def at(self, t: float):
-        """(Transform or None, speed m/s or None) at time ``t``."""
-        from drawer_vision.geometry import Transform
-        h = list(self._h)
-        if not h:
-            return None, None
-        after = next((i for i, x in enumerate(h) if x[0] >= t), None)
-        if after is not None and after > 0:
-            (t0, p0, R0), (t1, p1, R1) = h[after - 1], h[after]
-            if t1 - t0 > self.max_gap_s:
-                return None, None
-            w = (t - t0) / (t1 - t0) if t1 > t0 else 0.0
-            v = float(np.linalg.norm(p1 - p0) / (t1 - t0)) if t1 > t0 else None
-            return Transform(R0 if w < 0.5 else R1, p0 + w * (p1 - p0)), v
-        i = 0 if after == 0 else len(h) - 1                  # before the first / after the last tick: nearest
-        if abs(h[i][0] - t) > self.max_gap_s:
-            return None, None
-        j = 1 if i == 0 else len(h) - 2
-        v = None
-        if 0 <= j < len(h) and h[i][0] != h[j][0]:
-            v = float(np.linalg.norm(h[i][1] - h[j][1]) / abs(h[i][0] - h[j][0]))
-        return Transform(h[i][2], h[i][1]), v
-
-
 class VisionDrawerSource(DrawerSource):
     """The real thing: camera -> ArUco -> drawer state (drawer_vision.pipeline.VisionPipeline), run in the caller's
     thread (rehearsal with the simulated camera)."""
@@ -91,21 +37,10 @@ class VisionDrawerSource(DrawerSource):
         lc = _latency_cfg(pipeline)
         self.predict = bool(lc.get("predict", True))
         self.max_predict_s = float(lc.get("max_predict_s", 0.3))
-        self._poses = ArmPoseHistory()
 
     def start(self) -> None:
-        self._poses.clear()
-        if getattr(self.pipe, "gripper", None) is not None:
-            self.pipe.gripper.reset()
         if self.manage_camera:
             self.pipe.camera.open()
-
-    def set_arm_pose(self, t: float, tcp_pos, tcp_rot) -> None:
-        """The hand's TCP pose (robot base frame) at time ``t``: the gripper-tag estimator compares it with tag 20."""
-        self._poses.add(t, tcp_pos, tcp_rot)
-
-    def gripper_report(self):
-        return self.pipe.gripper_report() if hasattr(self.pipe, "gripper_report") else None
 
     def set_arm_occluders(self, t: float, boxes) -> None:
         """Where the arm is (list of (8, 3) boxes, robot base frame), so its pixels are masked out."""
@@ -116,18 +51,15 @@ class VisionDrawerSource(DrawerSource):
         return self.pipe.provenance() if hasattr(self.pipe, "provenance") else {}
 
     def get(self, t: float) -> DrawerState:
-        if hasattr(self.pipe, "set_gripper_pose"):        # the image is taken now, in this thread
-            self.pipe.set_gripper_pose(*self._poses.at(t))
         out = self.pipe.step()
         self.last_output = out
         if out is None:
             return DrawerState(t, messages=["camera returned no frame"])
         st = out.state
-        meas_age = float(st.age_s)
         dt = t - st.timestamp
         if self.predict and 0.0 < dt < 2.0:          # same clock (sim time or wall time) and a sane gap
             st = st.predicted(dt, self.max_predict_s, _clip(self.pipe))
-        return _mark_stale(st, meas_age, self.pipe)
+        return st
 
     def stop(self) -> None:
         if self.manage_camera:
@@ -166,7 +98,6 @@ class ThreadedVisionDrawerSource(DrawerSource):
         self.frames = 0
         self._stats = collections.defaultdict(lambda: collections.deque(maxlen=history))
         self._occl = collections.deque(maxlen=64)      # (wall time, arm boxes)
-        self._poses = ArmPoseHistory()                 # (wall time, TCP pose): the gripper-tag estimator
         self._t_prev_capture = None
 
     def start(self) -> None:
@@ -174,15 +105,6 @@ class ThreadedVisionDrawerSource(DrawerSource):
         import time
         if self._thread is not None:
             return
-        with self._lock:
-            self._latest, self._t_capture, self._error, self._t_prev_capture = None, 0.0, None, None
-            self._occl.clear()
-            self._poses.clear()
-        est = getattr(self.pipe, "estimator", None)
-        if est is not None and hasattr(est, "reset"):
-            est.reset()                                # clear previous attempt's Kalman state for --attempts N
-        if getattr(self.pipe, "gripper", None) is not None:
-            self.pipe.gripper.reset()                  # ... and the gripper-tag correction
         self.pipe.camera.open()
         try:
             serial = self.pipe.camera.intrinsics.meta.get("serial")
@@ -203,23 +125,11 @@ class ThreadedVisionDrawerSource(DrawerSource):
     def set_arm_occluders(self, t: float, boxes) -> None:
         """Called from the control loop with the arm's boxes (robot base frame) at wall time ``t``; the vision thread
         masks the arm out of each image using the boxes closest to that image's capture time."""
-        with self._lock:
-            self._occl.append((float(t), boxes))
-
-    def set_arm_pose(self, t: float, tcp_pos, tcp_rot) -> None:
-        """Called from the control loop with the hand's TCP pose (robot base frame) at wall time ``t``; the vision
-        thread hands the gripper-tag estimator the pose at each image's capture time."""
-        with self._lock:
-            self._poses.add(t, tcp_pos, tcp_rot)
-
-    def gripper_report(self):
-        return self.pipe.gripper_report() if hasattr(self.pipe, "gripper_report") else None
+        self._occl.append((float(t), boxes))
 
     def _occluders_at(self, t: float):
-        with self._lock:
-            items = list(self._occl)
         best = None
-        for tt, b in items:
+        for tt, b in list(self._occl):
             if best is None or abs(tt - t) < abs(best[0] - t):
                 best = (tt, b)
         return None if best is None or abs(best[0] - t) > 0.5 else best[1]
@@ -250,10 +160,6 @@ class ThreadedVisionDrawerSource(DrawerSource):
                     t_cap = self.capture_time(f.timestamp, t_read, time.time())
                     if hasattr(self.pipe, "set_occluders"):
                         self.pipe.set_occluders(self._occluders_at(t_cap))
-                    if hasattr(self.pipe, "set_gripper_pose"):
-                        with self._lock:
-                            pose = self._poses.at(t_cap)
-                        self.pipe.set_gripper_pose(*pose)
                     r = time.perf_counter() - p0
                     out = self.pipe.process(f)
                     out.timings["read"] = r
@@ -288,12 +194,11 @@ class ThreadedVisionDrawerSource(DrawerSource):
         if age > self.max_age_s:
             return DrawerState(t, messages=[f"camera image {age:.2f} s old"
                                             + (f" ({self._error})" if self._error else "")])
-        meas_age = float(st.age_s)               # since the last good detection, at the image's time
         if self.predict:
             st = st.predicted(age, self.max_predict_s, _clip(self.pipe))
         else:
             st = st.predicted(age, 0.0)          # age only
-        return _mark_stale(st, meas_age, self.pipe)
+        return st
 
     def provenance(self) -> dict:
         return self.pipe.provenance() if hasattr(self.pipe, "provenance") else {}
@@ -315,10 +220,6 @@ class ThreadedVisionDrawerSource(DrawerSource):
         if self._thread is not None:
             self._thread.join(timeout=2.0)
             self._thread = None
-        with self._lock:
-            self._latest, self._t_capture, self._error, self._t_prev_capture = None, 0.0, None, None
-            self._occl.clear()
-            self._poses.clear()
         self.pipe.camera.close()
 
 

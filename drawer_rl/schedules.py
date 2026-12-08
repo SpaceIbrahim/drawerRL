@@ -61,18 +61,14 @@ class TimeBudget:
 
 
 class WallClockSchedule:
-    """SB3 learning-rate schedule driven by the time budget (and optionally step progress, whichever finishes first)."""
+    """SB3 learning-rate schedule driven by the time budget instead of SB3's step-based progress."""
 
-    def __init__(self, points, budget: TimeBudget, use_step_progress: bool = False):
+    def __init__(self, points, budget: TimeBudget):
         self.points = [[float(a), float(b)] for a, b in points]
         self.budget = budget
-        self.use_step_progress = bool(use_step_progress)
 
-    def __call__(self, progress_remaining: float) -> float:
-        f = self.budget.fraction()
-        if getattr(self, "use_step_progress", False):
-            f = max(f, min(1.0, max(0.0, 1.0 - float(progress_remaining))))
-        return piecewise(self.points, f)
+    def __call__(self, progress_remaining: float) -> float:          # noqa: ARG002 (SB3 signature)
+        return piecewise(self.points, self.budget.fraction())
 
 
 class SuccessGate:

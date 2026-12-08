@@ -31,14 +31,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from drawer_rl.config import PROJECT_ROOT  # noqa: E402
 
 # Nominal physics, no noise: the map is about geometry, kinematics and what the real-arm actuation can do.
-# v11: without the push guard -- the map is about where the arm can physically open the drawer; its scripted
-# grasp-and-pull takes the bar deep into the gripper, which the guard forbids (563 of 2646 cells failed with it,
-# 17 without).  The base controller + policy grasp under the guard in training (docs/v11.md).
-DET = ["task.control.push_guard.enabled=false", "task.randomization.placement.arm_map=null", "task.randomization.validate_reachability=false",
+DET = ["task.randomization.placement.arm_map=null", "task.randomization.validate_reachability=false",
        "task.observation.noise={}", "task.randomization.action_delay_steps=[0,0]", "robot.start_qpos_noise=0",
        "task.randomization.vision_delay_steps=[0,0]", "task.randomization.vision_dropout_prob=0",
-       "task.randomization.handle_obs_bias_m=0", "task.randomization.handle_obs_bias_drawer_m=null",
-       "task.randomization.vision_yaw_bias_deg=0",
+       "task.randomization.handle_obs_bias_m=0", "task.randomization.vision_yaw_bias_deg=0",
        "task.randomization.placement.theta_noise_deg=0", "task.randomization.gripper_obs_offset=null",
        "task.randomization.handle_geometry={}", "task.randomization.slide_friction_scale=[1,1]",
        "task.randomization.slide_damping_scale=[1,1]", "task.randomization.side_load_friction=null",

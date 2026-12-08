@@ -39,7 +39,6 @@ sys.path.insert(0, str(ROOT))
 
 PHASE = {"approach": "approach", "insert": "move in", "grasp": "close gripper", "pull": "pull"}
 NOMINAL = ["task.observation.noise={}", "task.randomization.handle_obs_bias_m=0.0",
-           "task.randomization.handle_obs_bias_drawer_m=null",
            "task.randomization.vision_yaw_bias_deg=0.0", "task.randomization.vision_dropout_prob=0.0",
            "task.randomization.vision_delay_steps=[0,0]", "task.randomization.action_delay_steps=[0,0]",
            "task.randomization.pregrasp.jitter_m=0.0", "task.randomization.pregrasp.yaw_noise_deg=0.0",

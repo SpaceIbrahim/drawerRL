@@ -89,8 +89,7 @@ def check_extrinsics(ext: ExtrinsicsResult | None, dets, layout: MarkerLayout, i
             st = OK if dmm < 10 and ddeg < 1.5 else WARN
             out.append(CheckResult("extrinsics vs base tags", st,
                                    f"live estimate differs by {dmm:.1f} mm / {ddeg:.2f} deg (tags {used})" +
-                                   ("" if st == OK else " -- camera moved, tag 10 moved, or the calibration is off: "
-                                    "step [6] says what this means at the handle and how to tell which")))
+                                   ("" if st == OK else " -- camera moved? recalibrate")))
     return out
 
 
@@ -129,18 +128,16 @@ def check_against_training(T_base_cab: Transform, handle_base: np.ndarray, env_c
     if pc.get("mode") == "table" and pc.get("arm_map"):
         # v9: anywhere the arm can open it -> ask the arm map in the training parametrisation
         from drawer_rl.placement import ArmMap, placement_from_cabinet
-        am = ArmMap.load(pc["arm_map"], pc.get("erode"), pc.get("min_joint_margin_deg"))
+        am = ArmMap.load(pc["arm_map"], pc.get("erode"))
         yaw = math.degrees(math.atan2(T_base_cab.R[1, 0], T_base_cab.R[0, 0]))
         p = placement_from_cabinet(T_base_cab.t, yaw, env_cfg["drawer"], env_cfg["scene"])
-        inside = all(pc[k][0] - 1e-6 <= p[k] <= pc[k][1] + 1e-6
-                     for k in ("r", "delta_deg", "dz", "theta_deg") if pc.get(k))
-        lat = pc.get("lateral_m")
-        if lat is not None:
-            inside = inside and abs(p["r"] * math.sin(math.radians(p["theta_deg"]))) <= float(lat) + 1e-6
-        from drawer_deploy.placement import describe_placement, placement_advice
-        ok, advice = placement_advice(p, pc, am)
-        ok = ok and inside and am.is_safe(p["r"], p["delta_deg"], p["dz"])
-        msg = describe_placement(p) + "".join("\n         -> " + a for a in advice)
+        inside = all(pc[k][0] - 1e-6 <= p[k] <= pc[k][1] + 1e-6 for k in ("r", "delta_deg", "dz") if pc.get(k))
+        ok = inside and am.is_safe(p["r"], p["delta_deg"], p["dz"])
+        msg = (f"handle {p['r'] * 100:.1f} cm from the base at bearing {p['theta_deg']:+.0f} deg, drawer turned "
+               f"{p['delta_deg']:+.1f} deg from facing the robot, cabinet {p['dz'] * 100:+.1f} cm from the table")
+        if not ok:
+            msg += (" -- outside where the arm can open it with margin / the training range: see "
+                    "docs/media/v9_table_guide.png (turning it counter-clockwise or moving it farther usually helps)")
         return [CheckResult("drawer vs training distribution", OK if ok else WARN, msg)]
     nom_cab, nom_h = nominal_sim_cabinet(env_cfg), nominal_sim_handle(env_cfg)
     d = handle_base - nom_h

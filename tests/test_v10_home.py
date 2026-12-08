@@ -11,22 +11,17 @@ from drawer_rl.config import apply_overrides, load_env_config
 from drawer_rl.env import DrawerEnv
 from drawer_rl.placement import ArmMap
 
-# v11 changed the live configs (docs/v11.md): these tests check the v10 world, frozen in runs/sac_v10/configs
-V10 = {k: f"runs/sac_v10/configs/{k}.yaml" for k in ("robot", "drawer", "scene", "task")}
-V10_SET = ["task.randomization.placement.arm_map=runs/sac_v10/configs/arm_map.yaml"]
-
-
 HOME = np.array([0.0, -0.28, 1.31, 0.0, -1.05, 0.0])
 
 
 @pytest.fixture(scope="module")
 def cfg():
-    return load_env_config(V10, V10_SET)
+    return load_env_config()
 
 
 @pytest.fixture(scope="module")
 def env():
-    return DrawerEnv(config_paths=V10, overrides=V10_SET + ["robot.start_qpos_noise=0"])
+    return DrawerEnv(overrides=["robot.start_qpos_noise=0"])
 
 
 def test_live_config_is_v10(cfg):
@@ -66,7 +61,7 @@ def test_arm_map_is_current_for_home(env, cfg):
 
 
 def test_v9_map_is_unaffected_by_the_new_fingerprint_key():
-    v9 = load_env_config(V10, V10_SET + ["robot.start_qpos=null", "robot.start_turn_to_drawer=true"])
+    v9 = load_env_config(overrides=["robot.start_qpos=null", "robot.start_turn_to_drawer=true"])
     assert ArmMap.load("configs/arm_map_v9.yaml").check_matches(v9) == []
 
 
@@ -78,7 +73,7 @@ def test_twin_wants_the_arm_at_home(cfg):
 
 
 def _base(**kw):
-    tc = load_env_config(V10, V10_SET)["task"]
+    tc = load_env_config()["task"]
     return ScriptedBase(tc, kw)
 
 
@@ -111,7 +106,7 @@ def test_approach_brake_slows_down_near_the_standoff_point():
 
 
 def test_base_opens_a_drawer_straight_ahead_from_home():
-    e = DrawerEnv(config_paths=V10, overrides=V10_SET + ["robot.start_qpos_noise=0", "task.observation.noise={}",
+    e = DrawerEnv(overrides=["robot.start_qpos_noise=0", "task.observation.noise={}",
                              "task.randomization.handle_obs_bias_m=0", "task.randomization.vision_yaw_bias_deg=0",
                              "task.randomization.placement.theta_noise_deg=0"])
     e.reset(seed=3, options={"placement": {"theta_deg": 0.0, "r": 0.62, "delta_deg": 5.0, "dz": 0.0}})

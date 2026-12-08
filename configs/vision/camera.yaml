@@ -39,9 +39,6 @@ mujoco:                     # virtual camera inside the simulation (for testing 
   pos: [0.060, 0.504, 0.812]   # 2026-11-25: the real camera (hand-eye calibration), left of the robot
   lookat: [0.60, -0.20, 0.33]  # the real handle (setup_scene.py)
   noise_std: 2.0            # pixel intensity noise (0-255 scale)
-  # tag 20 on the simulated gripper (2026-11-29), at the offset fitted on the real arm (scripts/vision/fit_gripper_tag.py)
-  # so the simulated camera sees it where the real one does; null = no tag on the simulated gripper
-  gripper_tag: calibration/gripper_tag.yaml
   # v9: ZED-like depth errors for the simulated camera (null = perfect depth).  Mostly SMOOTH errors (averaging pixels
   # does not remove them), growing with distance^2, a per-session offset and scale, no depth at edges, some holes.
   depth_noise:

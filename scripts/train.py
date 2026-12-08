@@ -332,22 +332,12 @@ class SuccessEvalCallback(EvalCallback):
     drawer is held open afterwards).  Saves the matching normalisation statistics and ``best.json``; logs the
     placements of failed episodes to ``<run>/eval/failures.jsonl`` for diagnosis."""
 
-    def __init__(self, eval_env, best_dir: Path, run_dir: Path, budget: TimeBudget | None = None,
-                 resume: bool = False, **kw):
+    def __init__(self, eval_env, best_dir: Path, run_dir: Path, budget: TimeBudget | None = None, **kw):
         kw.pop("best_model_save_path", None)
         kw.pop("callback_on_new_best", None)
         super().__init__(eval_env, best_model_save_path=None, **kw)
         self.best_dir, self.run_dir, self.budget = Path(best_dir), Path(run_dir), budget
         self.best = (-1.0, -np.inf)
-        best_meta = self.best_dir / "best.json"
-        # --resume only: a NEW run under an existing --name reuses the run dir, and must not inherit the old run's
-        # best score (it would then keep the old best weights next to its own configs)
-        if resume and best_meta.exists():
-            try:
-                d = json.loads(best_meta.read_text())
-                self.best = (float(d["success"]), float(d["mean_return"]))
-            except (ValueError, KeyError, TypeError):
-                pass
         self._n_evals = 0
         self._ep_infos = []
 
@@ -397,9 +387,6 @@ class CheckpointKeepLatestBuffer(BaseCallback):
         self.dir = Path(run_dir) / "checkpoints"
         self.every, self.rb_every = max(1, int(every)), (int(rb_every) if rb_every else None)
         self._last = self._last_rb = 0
-
-    def _on_training_start(self) -> None:
-        self._last = self._last_rb = self.num_timesteps
 
     def _on_step(self) -> bool:
         n = self.num_timesteps
@@ -481,8 +468,8 @@ def build_algo(name, tcfg, env, run_dir, device, seed, budget: TimeBudget | None
     hp = dict(tcfg[name])
     lr = hp.get("learning_rate")
     lr_sched = (tcfg.get("schedule") or {}).get("learning_rate")
-    if lr_sched and budget is not None:                  # over max(time fraction, step fraction)
-        hp["learning_rate"] = WallClockSchedule(lr_sched, budget, use_step_progress=True)
+    if lr_sched and budget is not None:                  # v9: over the fraction of the TIME budget
+        hp["learning_rate"] = WallClockSchedule(lr_sched, budget)
     elif isinstance(lr, dict) and "linear" in lr:        # {linear: [start, end]}: decays over the run (SB3 progress 1 -> 0)
         a, b = (float(x) for x in lr["linear"])
         hp["learning_rate"] = lambda progress, a=a, b=b: b + (a - b) * progress
@@ -598,8 +585,8 @@ def main():
             model.load_replay_buffer(str(rb))
             print(f"Replay buffer: {model.replay_buffer.size()} transitions from {rb}")
         lr_sched = (tcfg.get("schedule") or {}).get("learning_rate")
-        if lr_sched:                                     # re-bind the schedule to this run's budget & step cap
-            model.learning_rate = WallClockSchedule(lr_sched, budget, use_step_progress=True)
+        if lr_sched:                                     # re-bind the wall-clock schedule to this run's budget
+            model.learning_rate = WallClockSchedule(lr_sched, budget)
             model.lr_schedule = FloatSchedule(model.learning_rate)
     elif args.init_from:
         model_path = latest_checkpoint(Path(args.init_from))[0]
@@ -657,7 +644,7 @@ def main():
                  if tcfg.get("stop_after_zero_success_evals") else None)
     if tcfg.get("eval_select") == "success":
         evaluator = SuccessEvalCallback(eval_env, best_dir=run_dir / "best", run_dir=run_dir, budget=budget,
-                                        resume=bool(args.resume), n_eval_episodes=tcfg["eval_episodes"], eval_freq=every,
+                                        n_eval_episodes=tcfg["eval_episodes"], eval_freq=every,
                                         log_path=str(run_dir / "eval"), deterministic=True,
                                         callback_after_eval=stop_rule)
     else:

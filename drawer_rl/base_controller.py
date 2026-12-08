@@ -61,25 +61,11 @@ class ScriptedBase:
         self.n_act = 3 + (1 if self.has_yaw else 0) + 1
         self.velocity = cc.get("actuation", "position") == "velocity"
         self.k = float(c["speed_gain"]) * self.dt if self.velocity else 1.0
-        self._gms = cc.get("gripper_max_speed")
-        self._speed_scale = 1.0
-        # The insert aims at the bar centre (grasp_depth_m) even when the push guard stops the hand 1.5 cm short of
-        # the estimated bar: the insert then runs its timeout pressed at the guard's stop, which is what puts the bar
-        # deep enough in the fingers.  Aiming AT the stop point (audit 2026-11-29 fix, reverted) closed the gripper
-        # ~5 mm shallower: 70.8 % vs 91.8 % of 500 held-out drawers (docs/AUDIT_2026-11-29_FIXES.md section 6).
-        self.grasp_wait = self._compute_grasp_wait(1.0)
+        gms = cc.get("gripper_max_speed")
+        # wait for the rate-limited gripper to close (+ grasp_extra_s); 25 steps for the old fast gripper
+        self.grasp_wait = max(25, int(math.ceil((1.0 / gms + float(c["grasp_extra_s"])) / self.dt))) if gms else 25
         self.target_opening = float(task_cfg["episode"]["success_opening"])
         self.reset()
-
-    def _compute_grasp_wait(self, scale: float) -> int:
-        if not self._gms:
-            return max(25, int(math.ceil(25.0 / scale)))
-        gms = float(self._gms) * scale
-        return max(25, int(math.ceil((1.0 / gms + float(self.c["grasp_extra_s"])) / self.dt)))
-
-    def set_speed_scale(self, scale: float) -> None:
-        self._speed_scale = max(0.05, float(scale))
-        self.grasp_wait = self._compute_grasp_wait(self._speed_scale)
 
     def reset(self) -> None:
         self.phase, self.t, self.t_phase, self.retries = "approach", 0, 0, 0
@@ -122,11 +108,11 @@ class ScriptedBase:
         pull_vec = None
         if self.phase == "approach":                       # line up standoff_m in front of the handle
             goal = h + ax * c["standoff_m"]
-            if np.linalg.norm(goal - tcp) < c["approach_tol_m"] or self.t_phase > c["approach_timeout"] / self._speed_scale:
+            if np.linalg.norm(goal - tcp) < c["approach_tol_m"] or self.t_phase > c["approach_timeout"]:
                 self._go("insert")
         elif self.phase == "insert":                       # straight in (grasp_depth_m behind the bar centre)
             goal = h - ax * c["grasp_depth_m"]
-            if np.linalg.norm(goal - tcp) < c["insert_tol_m"] or self.t_phase > c["insert_timeout"] / self._speed_scale:
+            if np.linalg.norm(goal - tcp) < c["insert_tol_m"] or self.t_phase > c["insert_timeout"]:
                 self._go("grasp")
         elif self.phase == "grasp":                        # close and wait for the rate-limited gripper
             # "handle": keep steering onto the measured handle (scripted.py); "hand": hold still where the hand is

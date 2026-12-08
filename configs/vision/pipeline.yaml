@@ -16,19 +16,7 @@ extrinsics_mode: fixed
 #                 drawer-tag corners plus the depth plane, in a Kalman filter.  The handle can then only move along
 #                 the drawer axis, as the real one does.  (drawer_vision/estimation/scene_model.py)
 #   tags        : v8 -- a 6-DoF pose per tag per frame, averaged (jittery when tags are small / far / oblique)
-#   scene_model_gripper : 2026-11-29, scene_model PLUS the gripper tag (id 20) in the runs: the camera sees the tag and
-#                 the drawer face in the same image, the arm knows where the tag is, so the camera's error next to the
-#                 handle is measured and removed from the handle estimate (see gripper_tag below).  Opt-in:
-#                 run_real.py --vision-set pipeline.estimator=scene_model_gripper
 estimator: scene_model
-
-# Correction of the calibrated camera POSITION in the robot base frame (m); null = none.  2026-12-01: with the 09:19
-# hand-eye calibration the camera put the drawer 26.5 mm too far along the drawer axis (arm at a known pose, fingertips
-# 10 mm from the face by ruler; tape agreed: handle 61-62 cm, camera 63.9 cm).  The vector is 26.5 mm along that axis,
-# toward the robot.  It only applies to the calibration named in extrinsics_offset_for; after a new calibration the
-# run refuses to start until it is re-measured or set to null.  setup_scene.py must be re-run after changing it.
-extrinsics_offset_m: [-0.0262, 0.0043, -0.014]   # z: handle bar 37 cm above the table by ruler, camera said 38.4
-extrinsics_offset_for: '2026-12-01T09:19:37'
 
 scene_model:
   use_depth: true            # ZED depth: the drawer-front plane (yaw of the cabinet while recording; the opening at
@@ -50,21 +38,6 @@ scene_model:
   depth_scale_correction: true  # measure the depth map's scale error on the closed drawer (setup_scene.py) and undo it
                              #   (real ZED depth reads 2-3 % short; a fixed offset alone left openings 2-4 mm short)
   depth_window_m: 0.04       # a depth reading must lie within this of the tracked opening (else: the arm, ignored)
-
-# Gripper tag in the runs (estimator scene_model_gripper only; estimation/gripper_tag.py).  Tag 20 must stay on the
-# gripper where it was calibrated; its offset on the hand comes from scripts/vision/fit_gripper_tag.py (re-run after
-# every hand-eye calibration: run_real.py refuses an offset fitted with another calibration).
-gripper_tag:
-  offset_file: calibration/gripper_tag.yaml
-  correct: axis              # axis: only the distance to the drawer face (along the drawer axis) is corrected
-                             # full: the whole 3-D gap   off: measure and log only, change nothing
-  max_range_m: 0.30          # use the tag only while it is this close to the handle (the camera's error is local)
-  max_speed_mps: 0.10        # ... and the hand slower than this (an arm pose a few ms off the image = a fake gap)
-  max_gap_m: 0.04            # a camera-vs-arm gap larger than this is a bad detection, not calibration error
-  max_rot_deg: 20            # the seen tag orientation must agree with the arm's (rejects flipped PnP solutions)
-  window: 15                 # the correction is the median over the last this-many usable frames ...
-  min_samples: 5             # ... and is applied only after this many
-  max_correction_m: 0.02     # the handle estimate is never moved more than this
 
 # Latency (audit C3: ~250 ms image -> command on 2026-11-19; training covers 0-100 ms).  Every estimate is stamped with
 # its image's capture time; the deploy loop predicts it forward to the control time along the drawer axis at the

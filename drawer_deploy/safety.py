@@ -47,13 +47,10 @@ class SafetyMonitor:
         self._prev_handle = None
         self.max_torque_frac = 0.0
         self.tcp_speed = 0.0
-        self.last_handle_jump = False
 
-    def assess(self, arm: ArmState, drawer, drawer_needed: bool = True, check_timeout: bool = True) -> Verdict:
-        """``drawer``: the vision DrawerState; ``drawer_needed``: False while finishing / probing;
-        ``check_timeout``: False while finishing (release / retreat have their own grace window)."""
+    def assess(self, arm: ArmState, drawer, drawer_needed: bool = True) -> Verdict:
+        """``drawer``: the vision DrawerState; ``drawer_needed``: False while finishing / probing."""
         c, v, t = self.c, Verdict(), arm.t
-        self.last_handle_jump = False
         self._t0 = t if self._t0 is None else self._t0
         if not (np.all(np.isfinite(arm.q)) and np.all(np.isfinite(arm.dq))):
             v.raise_to(ABORT, "non-finite joint feedback")
@@ -91,13 +88,10 @@ class SafetyMonitor:
         # --- vision
         if drawer_needed:
             bad = drawer is None or not drawer.valid or not drawer.opening_valid \
-                or not np.all(np.isfinite(drawer.handle_pos)) \
-                or not np.all(np.isfinite(drawer.drawer_axis)) \
-                or not np.isfinite(drawer.drawer_opening)
+                or not np.all(np.isfinite(drawer.handle_pos))
             if not bad and self._prev_handle is not None and \
                     np.linalg.norm(drawer.handle_pos - self._prev_handle) > c["handle_jump_m"]:
                 bad = True
-                self.last_handle_jump = True
                 v.raise_to(HOLD, "handle estimate jumped")
             elif bad:
                 v.raise_to(HOLD, "drawer not seen: " + ("; ".join(drawer.messages) if drawer is not None else "no data"))
@@ -109,7 +103,7 @@ class SafetyMonitor:
                 self._vision_bad_since = None
                 self._prev_handle = drawer.handle_pos.copy()
 
-        if check_timeout and t - self._t0 > c["max_duration_s"]:
+        if t - self._t0 > c["max_duration_s"]:
             v.raise_to(ABORT, f"attempt longer than {c['max_duration_s']:.0f} s")
         return v
 

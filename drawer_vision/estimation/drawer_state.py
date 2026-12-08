@@ -38,8 +38,6 @@ class DrawerState:
     # frame), and the extra time the estimate has been predicted forward past its image (s)
     opening_rate: float = 0.0
     predicted_s: float = 0.0
-    # estimator scene_model_gripper (estimation/gripper_tag.py): the correction from the gripper tag, or None
-    gripper: dict | None = None
 
     def predicted(self, dt: float, max_dt: float = 0.3, clip=(-0.01, 0.35)) -> "DrawerState":
         """This estimate moved forward by ``dt`` seconds (from its image's time to the control time): the handle can
@@ -83,7 +81,6 @@ class DrawerStateEstimator:
         for f in (self.f_handle, self.f_axis, self.f_open):
             f.reset()
         self._last_good_t = -np.inf
-        self._last = None
 
     # --------------------------------------------------------------- helpers
     def front_from_drawer_tags(self, dets: list[TagDetection], T_base_cam: Transform):
@@ -100,23 +97,13 @@ class DrawerStateEstimator:
             return None, []
         return average_transforms(ests, w), ids
 
-    def _cabinet_from_tags(self, dets: list[TagDetection], T_base_cam: Transform):
-        cab_specs = self.L.cabinet_tags or ([self.L.cabinet] if self.L.cabinet is not None else [])
-        if not cab_specs:
-            return None, []
-        cab_ids = {c.id: c for c in cab_specs if c.T_parent_tag is not None}
-        ests, w, ids = [], [], []
-        for d in dets:
-            if d.valid and d.id in cab_ids:
-                ests.append(T_base_cam @ d.T_cam_tag @ cab_ids[d.id].T_parent_tag.inv())
-                w.append(1.0 / max(d.reproj_px, 0.05))
-                ids.append(d.id)
-        if not ests:
-            return None, []
-        return average_transforms(ests, w), ids
-
     def cabinet_from_tag(self, dets: list[TagDetection], T_base_cam: Transform):
-        return self._cabinet_from_tags(dets, T_base_cam)[0]
+        if self.L.cabinet is None:
+            return None
+        for d in dets:
+            if d.valid and d.id == self.L.cabinet.id:
+                return T_base_cam @ d.T_cam_tag @ self.L.cabinet.T_parent_tag.inv()
+        return None
 
     def opening_from(self, T_base_front: Transform, T_base_cab: Transform) -> float:
         p_cab = T_base_cab.inv() @ T_base_front.t
@@ -126,7 +113,7 @@ class DrawerStateEstimator:
     def update(self, dets: list[TagDetection], T_base_cam: Transform, timestamp: float) -> DrawerState:
         s = DrawerState(timestamp)
         T_front, ids = self.front_from_drawer_tags(dets, T_base_cam)
-        T_cab_tag, cab_ids = self._cabinet_from_tags(dets, T_base_cam)
+        T_cab_tag = self.cabinet_from_tag(dets, T_base_cam)
         method = self.cfg["opening"]["method"]
 
         if T_front is not None:
@@ -136,7 +123,7 @@ class DrawerStateEstimator:
             T_cab = None
             if T_cab_tag is not None and method in ("auto", "cabinet_tag"):
                 T_cab, s.opening_source = T_cab_tag, "cabinet_tag"
-                s.tags_used.extend(cab_ids)
+                s.tags_used.append(self.L.cabinet.id)
             elif self.T_base_cab_ref is not None and method in ("auto", "reference"):
                 T_cab, s.opening_source = self.T_base_cab_ref, "reference"
             if T_cab is not None:

@@ -152,7 +152,7 @@ def calibrate_hand_eye(camera: CameraSource, detector: ArucoDetector, layout: Ma
 
 
 def solve_hand_eye_dataset(A: list[Transform], B: list[Transform], he_cfg: dict, dataset_dir=None,
-                           drop_outliers: bool = True, handle=None) -> ExtrinsicsResult:
+                           drop_outliers: bool = True) -> ExtrinsicsResult:
     if drop_outliers and len(A) >= 8:
         keep, lines = consistent_samples(A, B)
         for line in lines:
@@ -172,6 +172,11 @@ def solve_hand_eye_dataset(A: list[Transform], B: list[Transform], he_cfg: dict,
             B = [b for b, k in zip(B, keep) if k]
             res = solve_eye_to_hand(A, B, res.solver)
             print(f"  re-solved: residual {res.residual_mm:.2f} mm / {res.residual_deg:.2f} deg")
+    if res.extra:
+        if "ray_rms_mrad" in res.extra:
+            print(f"  ray fit: {res.extra['ray_rms_mrad']:.2f} mrad rms, "
+                  f"PnP depth scale {res.extra['pnp_depth_scale']:.4f} "
+                  f"(median {res.extra['pnp_depth_bias_mm']:+.1f} mm)")
     print("  per-sample error (mm):", np.round(res.per_sample_mm, 1).tolist())
     if res.residual_mm > he_cfg["max_residual_mm"]:
         print(f"  WARNING residual above {he_cfg['max_residual_mm']} mm: more rotation diversity, keep the tag "
@@ -183,12 +188,12 @@ def solve_hand_eye_dataset(A: list[Transform], B: list[Transform], he_cfg: dict,
     lo, hi = P.min(axis=0), P.max(axis=0)
     print(f"  tool positions covered (base frame, m): x {lo[0]:.2f}..{hi[0]:.2f}  y {lo[1]:.2f}..{hi[1]:.2f}  "
           f"z {lo[2]:.2f}..{hi[2]:.2f}  -- the handle should lie inside")
-    quality = hand_eye_quality(A, B, res.solver, handle)
+    extra = {"T_tool_tag": res.T_ee_tag.to_dict(),
+             "dataset": str(dataset_dir) if dataset_dir else None,
+             "tool_box_m": [lo.round(4).tolist(), hi.round(4).tolist()],
+             **res.extra}
     return ExtrinsicsResult(res.T_base_cam, f"hand_eye:{res.solver}", res.residual_mm, res.residual_deg, len(A),
-                            extra={"T_tool_tag": res.T_ee_tag.to_dict(),
-                                   "dataset": str(dataset_dir) if dataset_dir else None,
-                                   "tool_box_m": [lo.round(4).tolist(), hi.round(4).tolist()],
-                                   "quality": quality})
+                            extra=extra)
 
 
 def hand_eye_dataset_depth(path) -> bool | None:
@@ -281,124 +286,6 @@ def verify_extrinsics(ext: ExtrinsicsResult, camera, detector, layout, robot: Ro
     return out
 
 
-def hand_eye_quality(A: list[Transform], B: list[Transform], solver: str, handle=None, near_m: float = 0.25) -> dict:
-    """How accurate a hand-eye calibration really is, not just how self-consistent.
-
-    The residual says how well ONE solution fits the samples it was solved from: dropping or adding far, noisy samples
-    moves it a lot without telling where the calibration is accurate (2026-12-01: 3.7 mm from the camera-side poses
-    alone, yet 10 mm off at the drawer).  Leave-one-out: solve without sample i, predict sample i -- an honest error
-    for each pose.  Near the handle the steady part (the mean of those errors) is what moves the handle estimate and
-    the push guard's stop; the scatter around it is mostly tag noise at ~1 m and averages out.
-    ``handle``: the last recorded handle position (base frame) or None.
-    """
-    P = np.array([a.t for a in A])
-    n = len(A)
-    loo = np.full((n, 3), np.nan)
-    for i in range(n):
-        keep = [j for j in range(n) if j != i]
-        try:
-            r = solve_eye_to_hand([A[j] for j in keep], [B[j] for j in keep], solver)
-        except Exception:                                   # noqa: BLE001 -- a degenerate subset: skip the sample
-            continue
-        loo[i] = (r.T_base_cam @ B[i]).t - (A[i] @ r.T_ee_tag).t
-    ok = ~np.isnan(loo[:, 0])
-    norms = np.linalg.norm(loo[ok], axis=1) * 1000
-    q = {"n": n, "loo_rms_mm": float(np.sqrt(np.mean(norms ** 2))) if ok.any() else None}
-    if handle is not None:
-        h = np.asarray(handle, float)
-        d = np.linalg.norm(P - h, axis=1)
-        near = (d <= near_m) & ok
-        if near.sum() < 4:                                   # the 4 nearest, however far
-            near = np.zeros(n, bool)
-            near[np.argsort(np.where(ok, d, np.inf))[:4]] = True
-        v = loo[near] * 1000
-        lo, hi = P.min(axis=0), P.max(axis=0)
-        gap = np.maximum(0.0, np.maximum(lo - h, h - hi))    # how far the handle is outside the poses' box, per axis
-        q.update({"handle": h.round(4).tolist(), "near_n": int(near.sum()),
-                  "near_dist_m": [float(d[near].min()), float(d[near].max())],
-                  "near_loo_rms_mm": float(np.sqrt(np.mean(np.sum(v ** 2, axis=1)))),
-                  "near_bias_mm": float(np.linalg.norm(v.mean(axis=0))),
-                  "near_bias_xyz_mm": v.mean(axis=0).round(1).tolist(),
-                  "handle_outside_box_m": gap.round(3).tolist()})
-    return q
-
-
-def recorded_handle(vcfg: dict, layout: MarkerLayout):
-    """(handle, opening axis) in the base frame from the last setup_scene.py reference, or (None, None)."""
-    from .storage import SceneState
-    try:
-        st = SceneState.load(vcfg["pipeline"]["scene_state_file"])
-    except Exception:                                       # noqa: BLE001
-        st = None
-    if st is None:
-        return None, None
-    f = layout.frames
-    return (st.T_base_cabinet @ (f.T_cab_front_closed @ f.handle_in_front),
-            st.T_base_cabinet.apply_dir(f.open_axis_cab))
-
-
-def base_tag_handle_check(ext: ExtrinsicsResult, camera, detector, layout: MarkerLayout, handle, axis,
-                          n_frames: int = 15) -> dict | None:
-    """Tag 10 vs the calibration, at the handle (see base_markers.handle_shift_from_base_tags)."""
-    from .base_markers import handle_shift_from_base_tags
-    if not layout.base or handle is None:
-        return None
-    Ts = []
-    for _ in range(n_frames):
-        f = camera.read()
-        if f is None:
-            continue
-        T, _, _ = T_base_cam_from_base_markers(detector.detect_and_estimate(f.image, f.intrinsics), layout,
-                                               f.intrinsics, ext.T_base_cam)
-        Ts.append(T)
-    return handle_shift_from_base_tags(ext.T_base_cam, Ts, handle, axis)
-
-
-def hand_eye_verdict(ext: ExtrinsicsResult, base_check: dict | None, handle_known: bool) -> tuple[str, list[str]]:
-    """GOOD / USABLE / REDO with one line per criterion, each saying what it means and what to do."""
-    from .base_markers import describe_handle_shift
-    q = ext.extra.get("quality") or {}
-    rank = {"GOOD": 0, "USABLE": 1, "REDO": 2}
-    worst, lines = "GOOD", []
-
-    def rate(label, value, good, usable, unit, meaning, fix):
-        nonlocal worst
-        g = "GOOD" if value <= good else "USABLE" if value <= usable else "REDO"
-        worst = max(worst, g, key=rank.get)
-        lines.append(f"[{g:6s}] {label}: {value:.1f} {unit} (good <= {good:g}, usable <= {usable:g}) -- {meaning}"
-                     + ("" if g == "GOOD" else f". {fix}"))
-
-    rate("consistency (residual)", ext.residual_mm, 5.0, 8.0, "mm", "how well one solution fits all the poses",
-         "Far or blurred tag views; check the camera mount is tight and the poses keep tag 20 facing the camera")
-    if q.get("loo_rms_mm") is not None:
-        rate("accuracy, leave-one-out", q["loo_rms_mm"], 7.0, 10.0, "mm",
-             "error predicting each pose from the others", "Too few or too similar poses: add poses")
-    if "near_bias_mm" in q:
-        rate("steady error near the handle", q["near_bias_mm"], 4.0, 8.0, "mm",
-             f"what moves the handle estimate (from the {q['near_n']} poses within "
-             f"{q['near_dist_m'][1] * 100:.0f} cm of the last recorded handle; their scatter "
-             f"{q['near_loo_rms_mm']:.1f} mm is mostly tag noise)",
-             "Add poses close to the handle (scripts/vision/plan_hand_eye_poses.py)")
-        out_cm = max(q["handle_outside_box_m"]) * 100
-        rate("handle outside the calibrated poses", out_cm, 5.0, 12.0, "cm",
-             "the calibration is only measured where the poses were",
-             "Add poses close to the handle (scripts/vision/plan_hand_eye_poses.py)")
-    elif not handle_known:
-        lines.append("[  --  ] near the handle: no setup_scene.py reference yet, so the handle's position is unknown "
-                     "-- judge it in setup_scene.py step [6]")
-    if handle_known:
-        st, msg = describe_handle_shift(base_check)
-        g = {"OK": "GOOD", "WARN": "USABLE", "FAIL": "REDO"}[st]
-        if base_check is None:
-            g = "USABLE"
-        worst = max(worst, g, key=rank.get)
-        lines.append(f"[{g:6s}] tag-10 check at the handle: {msg}")
-    head = {"GOOD": "GOOD -- go on: fit_gripper_tag.py, then setup_scene.py",
-            "USABLE": "USABLE -- go on, but tape-check the handle distance in setup_scene.py step [6]",
-            "REDO": "NOT GOOD ENOUGH -- see the [REDO] lines; fix that, then rerun the hand-eye calibration"}[worst]
-    return worst, [f"VERDICT: {head}"] + ["  " + ln for ln in lines]
-
-
 def draw_verification(img, ext, intr):
     from ..viz.overlay import draw_frame_axes
     draw_frame_axes(img, ext.T_base_cam.inv(), intr, 0.15, 3, "robot base (calibrated)")
@@ -406,5 +293,4 @@ def draw_verification(img, ext, intr):
 
 
 __all__ = ["calibrate_base_markers", "calibrate_hand_eye", "calibrate_touch_points", "solve_hand_eye_dataset",
-           "load_hand_eye_dataset", "verify_extrinsics", "hand_eye_quality", "hand_eye_verdict",
-           "recorded_handle", "base_tag_handle_check"]
+           "load_hand_eye_dataset", "verify_extrinsics"]

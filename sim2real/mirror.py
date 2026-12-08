@@ -17,7 +17,6 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
-import os
 import sys
 import time
 from pathlib import Path
@@ -470,10 +469,8 @@ def main(argv=None):
                     help="kortex = the real arm; fake = simulated stand-in (dry run)")
     # connection arguments, same as the lab's utilities.parseConnectionArguments
     ap.add_argument("--ip", type=str, default=None, help="IP address of the arm (default: robot.ip in mirror.yaml)")
-    ap.add_argument("-u", "--username", type=str, default=os.environ.get("KINOVA_USERNAME", "admin"),
-                    help="username to login (default: $KINOVA_USERNAME, else the Kinova factory default)")
-    ap.add_argument("-p", "--password", type=str, default=os.environ.get("KINOVA_PASSWORD", "admin"),
-                    help="password to login (default: $KINOVA_PASSWORD, else the Kinova factory default)")
+    ap.add_argument("-u", "--username", type=str, default="admin", help="username to login")
+    ap.add_argument("-p", "--password", type=str, default="admin", help="password to login")
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
                     help="override sim2real/mirror.yaml (repeatable), e.g. --set safety.speed_scale=0.3")
     ap.add_argument("--yes", action="store_true", help="skip the 'go' confirmation (not recommended on the real arm)")

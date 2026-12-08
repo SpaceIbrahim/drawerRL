@@ -53,8 +53,7 @@ control:
   grasp_compliance:
     enabled: true
     max_gripper_open: 0.2   # gripper this closed or more (fingers on the 1.1 cm bar read ~0.08)
-    max_dist_m: 0.04        # and the TCP within 4 cm of the handle BAR.  v11: 2 -> 4 cm = deploy.yaml
-                            #   control.compliance_max_dist_m (real camera lag + finger flex read the held bar 2-3.6 cm away)
+    max_dist_m: 0.02        # and the TCP within 2 cm of the handle BAR (v8c: 1.5 cm of the handle centre)
     # graspable half-length of the bar: half the 10.5 cm handle minus the 1.1 cm post and 1 mm (0.0525 - 0.012).
     # Measuring to the centre left compliance off for grasps ~2 cm along the bar: 20 % of held steps, 30 N side
     # load, 78 % of them torque-saturated (docs/v8_torque_saturation.md).
@@ -74,17 +73,6 @@ control:
     v_contact: 0.04
     a_brake: 0.08
     d_contact: 0.015
-  # v11: the deploy push guard in training too (controller.push_guard; same values as deploy.yaml push_guard).  The
-  # scripted base drove into the drawer face before 96-100 % of grasps without it (median ~125 N); with it, none
-  # (docs/v11.md).  Applied to the composed action (base + residual), so the policy cannot override it.
-  push_guard:
-    enabled: true
-    near_m: 0.03
-    stop_depth_m: 0.015   # deploy uses 6 mm since 2026-12-01 (the real grasp); 6 mm here makes the simulated hand hit the
-                          #   face (52 N, tests/test_v11.py): the sim's hand/handle geometry differs from the real one by
-                          #   ~1 cm -- resolve before v12 (docs/lab_procedure.md section 9)
-    ramp_m: 0.015
-    brake_a: 0.03
   # Torque reflex: the deploy safety layer's RELAX rule (deploy.yaml safety.torque_relax_fraction) in training too.
   # A joint at 85 % of its torque limit -> stop pushing: target pulled back onto the hand, only the pull along the
   # drawer axis kept.  The policy now trains with the reflex the real-arm loop applies.
@@ -168,8 +156,6 @@ residual:
     pull_brake_m: 0.05      # v10: slow the pull over the last 5 cm (the lagging arm over-pulled 17 -> 22-25 cm)
     approach_brake_m: 0.25  # v10: slow down within ~25 cm of the stand-off point (the lagging arm coasted into the bar)
     approach_timeout: 140   # v10: steps (7 s) for the longer, braked approach from Home (v9d: 80 from pre-grasp)
-    pull_speed: 0.07        # v11: 0.10 -> 0.07 m/s (real pull torque median 79-90 %, peak 105 %; sim: median -10 %)
-    hold_extra_m: 0.015     # v11: pull to 15 + 1.5 = 16.5 cm (v10 0.02; the real arm overshot to ~20 cm)
     # base alone on 120 v10 drawers from Kinova Home: 52.5 % -> 81 % with these three (docs/v10.md); with the
     # training ranges below (grip, drawer friction, camera lag): 92 % of 200 drawers = where the policy starts
 
@@ -225,9 +211,6 @@ reward:
     grasp_progress: 10.0    # v9d: potential-based, gamma*phi' - phi with phi = bar between the pads x gripper closure;
                             #   pays while the gripper closes on the bar (~40 steps that earned ~0, docs/v9c_research.md)
     joint_guard: 0.5        # v9d: penalty per rad/s of joint speed the joint guard removed (control.joint_guard)
-    face_contact: 2.0       # v11: hand / fingers pressing on the cabinet, drawer front or table while not holding the
-                            #   handle, per face_contact_scale_N above face_contact_free_N
-    overpull: 2.0           # v11: drawer pulled past overpull_m, per overpull_scale_m
   reach_scale: 10.0
   align_power: 8
   grasp_requires_both_fingers: true
@@ -239,12 +222,6 @@ reward:
   torque_free_fraction: 0.85
   impact_free_N: 20.0       # v10: contact force with the cabinet / drawer / table allowed without penalty
   impact_scale_N: 20.0      #      ... then 1 per this many N (bounded by penalty_soft_cap)
-  face_contact_free_N: 5.0  # v11
-  face_contact_scale_N: 20.0
-  overpull_m: 0.18          # v11: real pulls reached ~20 cm and the retreat then folded the elbow to its limit
-  overpull_scale_m: 0.02
-  overpull_window_steps: 10  # v11: ... counted until 0.5 s after success (= deploy.yaml finish.success_hold_s), when the
-                            #   real arm lets go; afterwards the simulated hold only creeps the drawer open
   joint_limit_free_deg: 10.0
   # Contact penalties bounded per step with c * tanh(x / c) (v8 phase 2 onward; unbounded, a forceful opening scored
   # below hovering and fine-tuning unlearned the task -- docs/v8_training_diagnosis.md)
@@ -280,8 +257,8 @@ randomization:
     r: [0.55, 0.70]           # m (the arm map still removes cells the arm cannot open)
     delta_deg: [-30.0, 30.0]  # deg ("facing the robot"; clockwise is limited to about -20 by wrist joint 4)
     dz: [-0.02, 0.02]         # m
-    lateral_m: 0.30           # v11: 20 -> 30 cm to either side (asked 2026-11-27; real spots were at the 20 cm edge)
-    theta_deg: [-35.0, 35.0]  # (asin(0.30 / 0.55) = 33 deg; lateral_m is the real limit.  v10: +-25)
+    lateral_m: 0.20           # v10: closed handle at most 20 cm to either side of the robot's front axis
+    theta_deg: [-25.0, 25.0]  # (asin(0.20 / 0.55) = 21.3 deg; lateral_m is the real limit)
     joint1_margin_deg: 10.0
     # v10: off -- the asked range puts the cabinet's back 10-28 cm past the table's front edge, and its centre past
     # the edge for handles beyond ~65 cm (the sim cabinet is fixed; the real one needs support there)
@@ -310,10 +287,8 @@ randomization:
   handle_geometry:
     length: [0.10, 0.17]      # m, bar end to end
     bar_diameter: [0.009, 0.014]
-    clearance: [0.010, 0.025] # m, drawer face -> inner face of the bar.  v11: 1.7 -> 1.0 cm lower bound = the real
-                              #   fingertips reach ~7 mm further than the simulated ones (lab 2026-11-25).  v10: [0.017,
-                              #   0.025] (finger room behind the bar; PDF: 1.9 cm.  Below ~1.7 cm the simulated
-                              #   fingertips touch the drawer face before the bar is between them)
+    clearance: [0.017, 0.025] # m, drawer face -> inner face of the bar (finger room behind it; PDF: 1.9 cm.  Below
+                              #   ~1.7 cm the fingertips touch the drawer face before the bar is between them)
   # ---------------------------------------------------------------------------------------------------------------
   # v1-v8 placement (placement.mode: offset): uniform [-r, +r] around the nominal values in scene / drawer configs.
   drawer_xy: [0.02, 0.02]   # m, +/- (used when drawer_offset_x / _y are not given)
@@ -344,7 +319,7 @@ randomization:
   drawer_mass_scale: [0.7, 1.5]       # v9: 1.5 kg nominal (assumed)
   handle_friction_scale: [0.8, 1.2]
   actuator_kp_scale: [0.8, 1.2]       # how briskly the arm follows commands (real servo differs from sim)
-  initial_opening: [0.0, 0.0]         # v11: always shut, as on the real arm (v10: [0, 0.02]; the arm learned to push it shut)
+  initial_opening: [0.0, 0.02]        # start the drawer slightly open [min, max] m (v9: the real one rested 1.2 cm open)
   action_delay_steps: [0, 2]          # control latency in policy steps (20 Hz -> 0-100 ms)
   gripper_force_scale: [0.9, 1.2]     # v10: the real gripper held the lab drawer with force to spare (lab 2026-11-23,
                                       #   docs/v9d_next_steps.md 6); v9: [0.5, 1.2], where 0.5-0.7 made the base slip
@@ -353,9 +328,6 @@ randomization:
   gripper_obs_offset: [0.0, 0.09]
   # ---- camera errors (v9 pipeline: the cabinet pose is estimated once, so its errors are CONSTANT per attempt) ----
   handle_obs_bias_m: 0.006            # per-episode constant error of the observed handle position (per axis)
-  # v11: instead, by direction in the drawer frame [along the opening axis, sideways, vertical] (lab 2026-11-25: the
-  # handle read ~1 cm too far at placement 3; the cabinet fit 0.6-1.1 cm low).  Overrides handle_obs_bias_m.
-  handle_obs_bias_drawer_m: [0.010, 0.006, 0.010]
   vision_yaw_bias_deg: 1.5            # v9: per-episode constant error of the cabinet yaw (turns axis + handle)
   # Camera pipeline timing: the drawer observation arrives 0-6 control steps late (0-300 ms) and is
   # occasionally frozen for a few steps (tag hidden by the gripper / missed detection).

@@ -9,7 +9,6 @@ Sends NO motion, NO servoing-mode change and NO stop command; it only reads.
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 from pathlib import Path
 
@@ -25,8 +24,8 @@ from sim2real.real_arm import KortexArm  # noqa: E402
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--ip", default=None)
-    ap.add_argument("-u", "--username", default=os.environ.get("KINOVA_USERNAME", "admin"))
-    ap.add_argument("-p", "--password", default=os.environ.get("KINOVA_PASSWORD", "admin"))
+    ap.add_argument("-u", "--username", default="admin")
+    ap.add_argument("-p", "--password", default="admin")
     args = ap.parse_args()
     ip = args.ip or load_yaml(str(ROOT / "configs/vision/calibration.yaml"))["robot"]["ip"]
 
@@ -45,13 +44,18 @@ def main() -> None:
         s = arm.read()
         info = arm.info()
 
+    from drawer_vision.robot.kortex import kortex_pose_to_transform
+    T_tool = kortex_pose_to_transform(*s.tool_pose)
+    tcp_offset = np.asarray(load_yaml(str(ROOT / "configs/robot.yaml"))["tcp"]["offset"], float)
+    tcp_pos = T_tool @ tcp_offset
     np.set_printoptions(precision=2, suppress=True)
     print(f"Connected to {ip}: {n} actuators, servoing mode {mode}, arm state {info.get('arm_state')}")
     print(f"Joints (deg)      {np.degrees(s.q)}")
     print(f"Joint speed (deg/s) {np.degrees(s.dq)}")
     print(f"Torque (N*m)      {s.torque}")
     print(f"Gripper (1=open)  {s.gripper:.2f}")
-    print(f"Tool pose (m,deg) {s.tool_pose}")
+    print(f"Tool pose (m,deg) {np.round(s.tool_pose[:3], 4).tolist()} m | {np.round(s.tool_pose[3:], 2).tolist()} deg")
+    print(f"RL TCP (+offset)  {np.round(tcp_pos, 4).tolist()} m  (h_table {(tcp_pos[2] + 0.05) * 100:.2f} cm, r {np.hypot(tcp_pos[0], tcp_pos[1]) * 100:.2f} cm)")
     print(f"Faults            {s.fault or 'none'}")
     print(f"Home action (deg) {info.get('home_action_deg')}")
     print(f"Hard limits       {info.get('hard_limits')}")

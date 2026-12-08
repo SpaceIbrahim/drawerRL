@@ -34,7 +34,7 @@ from drawer_deploy.twin import Twin  # noqa: E402
 from drawer_rl.config import PROJECT_ROOT, apply_overrides, load_env_config, load_yaml  # noqa: E402
 from drawer_deploy.placement import load_placement_map  # noqa: E402
 
-DEFAULT_AGENT = "runs/sac_v10"
+DEFAULT_AGENT = "runs/sac_real_v8k200"
 
 
 def make_agent(spec: str, policy_cfg: dict):
@@ -69,10 +69,8 @@ def main(argv=None):
     ap.add_argument("--real", choices=["kortex", "fake"], default="kortex",
                     help="'fake': simulated stand-in arm, no camera (probe stage only) -- a dry run of this script")
     ap.add_argument("--ip", default=None, help="arm IP (default: robot.ip in configs/vision/calibration.yaml)")
-    ap.add_argument("-u", "--username", default=os.environ.get("KINOVA_USERNAME", "admin"),
-                    help="arm login (default: $KINOVA_USERNAME, else the Kinova factory default)")
-    ap.add_argument("-p", "--password", default=os.environ.get("KINOVA_PASSWORD", "admin"),
-                    help="arm password (default: $KINOVA_PASSWORD, else the Kinova factory default)")
+    ap.add_argument("-u", "--username", default="admin")
+    ap.add_argument("-p", "--password", default="admin")
     ap.add_argument("--deploy-set", nargs="*", default=[], help="overrides for configs/deploy.yaml")
     ap.add_argument("--vision-set", nargs="*", default=[], help="overrides for configs/vision/*.yaml")
     ap.add_argument("--log-dir", default="logs/real")
@@ -128,14 +126,8 @@ def main(argv=None):
         backend.connect()
         for i in range(args.attempts):
             arm_state = backend.read()
-            err = float(np.degrees(np.max(np.abs((arm_state.q - twin.q_start + np.pi) % (2 * np.pi) - np.pi))))
+            err = np.degrees(np.max(np.abs(arm_state.q - twin.q_start)))
             print(f"\nattempt {i + 1}/{args.attempts}: arm is {err:.1f} deg from the start pose")
-            if err > float(dcfg["preflight"]["start_pose_tol_deg"]):
-                # 'goto rl_start' moves to configs/robot.yaml's start pose, which need not be this policy's
-                # (v11 trains from Ready; runs/sac_v10 starts from Home)
-                from drawer_deploy.placement import start_pose_command
-                print(f"   NOT at {Path(args.agent).name}'s start pose -- the pre-check will refuse. Move it there with:\n"
-                      f"     {start_pose_command(twin.q_start)}")
             if not confirm(args, "Hand on the e-stop. Start?"):
                 print("skipped")
                 break
@@ -144,23 +136,16 @@ def main(argv=None):
             res = runner.run()
             res["timing"] = backend.timing_report()
             results.append(res)
-            print(f"-> {res['outcome']}  ({res['timing']}; max torque {res['max_torque_frac'] * 100:.0f}%"
+            mtq = f"; max torque {res['max_torque_frac'] * 100:.0f}%" if res.get("max_torque_frac") is not None else ""
+            print(f"-> {res['outcome']}  ({res['timing']}{mtq}"
                   + (f"; opening {res['final_opening'] * 100:.1f} cm" if res.get("final_opening") is not None else "")
-                  + ")" + (f"\n   {'; '.join(res['reasons'])}" if res["reasons"] else ""))
-            g = res.get("vision_gripper")
-            if g:                          # estimator scene_model_gripper: what the gripper tag measured
-                print(f"   gripper tag: seen in {g.get('tag_seen', 0)}/{g.get('frames', 0)} frames, used {g.get('used', 0)}"
-                      + (f"; camera error at the tag {g['gap_mm']} mm" if g.get("gap_mm") else "; no correction")
-                      + (f"; handle moved {g['correction_mm']} mm ({g.get('mode')})" if g.get("correction_mm") else "")
-                      + (f"; at the start pose {g['first_gap']['gap_mm']} mm" if g.get("first_gap") else "")
-                      + (f"; skipped: {g['rejects']}" if g.get("rejects") else ""))
+                  + ")" + (f"\n   {'; '.join(res['reasons'])}" if res.get("reasons") else ""))
             if "log" in res:
                 print(f"   log: {res['log']}")
             if res["outcome"] == "preflight_failed":
                 break
             if i + 1 < args.attempts:
-                from drawer_deploy.placement import start_pose_command
-                print(f"Reset the drawer (closed) and the arm ({start_pose_command(twin.q_start)}) before the next attempt.")
+                print("Reset the drawer (closed) and the arm (python -m sim2real.mirror goto rl_start) before the next attempt.")
                 if not confirm(args, "Ready for the next attempt?"):
                     break
     except KeyboardInterrupt:
