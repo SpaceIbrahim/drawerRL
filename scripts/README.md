@@ -74,9 +74,9 @@ copies of the environment.
 ```
 
 It writes `runs/<name>/`:
-* `best/best_model.zip` + `best/vecnormalize.pkl`: the best policy found, tested every 20k steps;
+* `best/best_model.zip` + `best/vecnormalize.pkl`: the best policy found, tested every 400k steps (`eval_every` in `configs/train.yaml`);
 * `final_model.zip`, `replay_buffer.pkl`, `vecnormalize.pkl`: the state at the end;
-* `checkpoints/` every 100k steps, `tb/` TensorBoard logs, `eval/` test results;
+* `checkpoints/` every 500k steps, `tb/` TensorBoard logs, `eval/` test results;
 * `configs/`: a frozen copy of every config.
 
 | Option | What it does |
