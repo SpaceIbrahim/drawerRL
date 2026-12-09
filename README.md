@@ -2,7 +2,7 @@
 
 A robot arm learns, in simulation, to **find a drawer handle, grasp it and pull the drawer open**. The simulation is
 built to match the real **Kinova Gen3 Lite** in our lab. This repository has everything needed to **run the
-trained policy in simulation and train new ones**.
+trained policy in simulation, train new ones, and run the policy on the real arm** with a ZED 2 camera.
 
 | | |
 |---|---|
@@ -10,7 +10,7 @@ trained policy in simulation and train new ones**.
 | Learning | [Stable-Baselines3](https://stable-baselines3.readthedocs.io) **SAC** (Soft Actor-Critic) through a [Gymnasium](https://gymnasium.farama.org) environment |
 | Task | Grasp the handle and open the drawer ≥ 15 cm, **v10: the arm starts at Home with the drawer in front of the robot** |
 | Sim-to-real | Arm speed and acceleration limits, gripper speed, robot mount and table measured on the real arm and put into the simulation |
-| Included policy | `runs/sac_v10`, ready to watch |
+| Included policy | `runs/sac_v10`, ready to watch in simulation or [run on the real arm](#running-on-the-real-arm) |
 
 ---
 
@@ -77,23 +77,81 @@ flowchart LR
 5. **SAC** adjusts the network's weights, about 600,000 small updates over 1M steps, until the policy reliably
    opens the drawer.
 
-On the real robot (not part of this repository), the drawer state comes from **ArUco tags seen by a ZED 2 camera**
-instead of the simulator, in exactly the same format.
+On the real robot, the drawer state comes from **ArUco tags seen by a ZED 2 camera** instead of the simulator, in
+exactly the same format ([Running on the real arm](#running-on-the-real-arm)).
 
 ---
 
 ## Repository layout
 
-Every folder has its own README with a detailed description of each file.
+The simulation folders have their own README with a detailed description of each file.
 
 | Folder | What's inside |
 |---|---|
 | [`configs/`](configs/README.md) | **All settings** as YAML: robot, drawer, table, task, reward, randomisation, training, placement map |
+| [`configs/vision/`](configs/vision/README.md), `configs/deploy.yaml` | Real arm: camera, ArUco tags, vision pipeline, calibration, and the deploy loop's safety limits |
 | [`drawer_rl/`](drawer_rl/README.md) | **The simulation and RL environment**: world builder, cabinet builder, controller, reward, reachability |
 | [`model/`](model/README.md) | The Kinova Gen3 Lite arm model (MuJoCo Menagerie) |
 | [`scripts/`](scripts/README.md) | Command-line tools: build/view the world, train, evaluate |
 | [`runs/`](runs/README.md) | The included trained policy (v10) and where new runs are saved |
+| `drawer_deploy/` | Real arm: the deploy loop that runs a policy on the arm (twin, controller, safety monitor, Kortex backend) |
+| `drawer_vision/` | Real arm: the vision pipeline (ZED 2 camera, ArUco detection, drawer state, camera calibration) |
+| `sim2real/` | Real arm: the Kortex arm driver and `mirror.py`, which moves the arm to named poses (`goto rl_start`) |
+| `calibration/` | The lab's camera pose (`extrinsics.yaml`) and the arm poses used to recalibrate it |
 | `requirements.txt` | Exact package versions. Keep them: saved policies need matching library versions to load |
+| `requirements-real.txt` | The extra packages for the real arm (OpenCV, SciPy) |
+
+## Running on the real arm
+
+The same policy runs on the real Gen3 Lite. A **ZED 2 camera** looks at ArUco tags on the cabinet, and the vision
+pipeline turns them into the same drawer state the simulation gives the policy.
+
+> [!WARNING]
+> This moves a real robot. Keep a hand on the emergency stop. Test a new setup one stage at a time (below).
+
+**Hardware:** a Kinova Gen3 Lite on a wired network (laptop on `192.168.1.x`, arm at `192.168.1.10`), a ZED 2 on a
+USB 3 port, the tags from [`configs/vision/markers.yaml`](configs/vision/README.md) stuck on the cabinet, and a
+calibrated camera pose in `calibration/extrinsics.yaml`. The included file is for our lab's camera position:
+recalibrate (step 5) for yours.
+
+**Install** (on top of the simulation install):
+
+```bash
+.venv/bin/pip install -r requirements-real.txt
+.venv/bin/pip install --no-deps kortex_api-2.6.0.post3-py3-none-any.whl   # Kinova's Kortex API wheel
+python3 /usr/local/zed/get_python_api.py                                  # pyzed, after installing the ZED SDK 5.2
+echo 'import os; os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")' \
+  > .venv/lib/python3.10/site-packages/zz_kortex_protobuf.pth              # Kortex needs pure-Python protobuf
+export KINOVA_USERNAME=... KINOVA_PASSWORD=...                             # the arm's login
+```
+
+**Every session:**
+
+1. **Check and record the scene.** Drawer fully shut, arm folded out of the camera's view:
+   ```bash
+   bash scripts/real/demo_check.sh
+   ```
+   It checks the configs, the camera, the arm and the network, then runs `scripts/vision/setup_scene.py`, which
+   records the closed drawer as the reference. Rerun it whenever the cabinet moves.
+2. **Move the arm to the start pose** (Home):
+   ```bash
+   .venv/bin/python -m sim2real.mirror goto rl_start
+   ```
+3. **Open the drawer:**
+   ```bash
+   .venv/bin/python scripts/real/run_real.py --agent runs/sac_v10 --stage full --speed-scale 1.0
+   ```
+   Keep `--speed-scale 1.0`: slower speeds also slow the gripper and the grasp times out. `--attempts N` runs
+   several in a row (shut the drawer and rerun step 2 between attempts).
+4. **Testing a new setup:** run `--stage approach` (stops in front of the handle), then `--stage grasp` (also
+   closes the gripper), then `--stage full`. `--real fake --stage probe` is a dry run with a simulated arm.
+5. **Only if the camera moved:** put tag 20 on the gripper and recalibrate. Every move is checked in simulation first:
+   ```bash
+   .venv/bin/python scripts/vision/auto_hand_eye.py calibration/hand_eye_poses/planned_poses_deg.json calibration/extrinsics.yaml
+   ```
+
+Run logs are saved to `logs/real/`. Safety limits (joint torques, speeds, the push guard in front of the handle) are
+in `configs/deploy.yaml`.
 
 ---
 

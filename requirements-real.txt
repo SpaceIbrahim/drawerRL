@@ -1,0 +1,7 @@
+# Extra packages to run the policy on the real Gen3 Lite with a ZED 2 camera, on top of requirements.txt.
+# Also needed, not on PyPI (see the README, "Running on the real arm"):
+#   kortex_api 2.6.0.post3  (Kinova's wheel, installed with --no-deps)
+#   pyzed 5.2               (from the ZED SDK 5.2 installer)
+-r requirements.txt
+opencv-python==4.14.0.94
+scipy==1.15.3

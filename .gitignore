@@ -1,5 +1,6 @@
-# This repository holds only what's needed to run the policy in simulation and train new ones.
-# Everything else in the working folder (real-arm deploy, vision, calibration, tests, docs, logs) stays local.
+# This repository holds only what's needed to run the policy in simulation, train new ones, and run the v10 policy on
+# the real Gen3 Lite with a ZED 2 camera. Everything else in the working folder (tests, docs, logs, one-off tools)
+# stays local.
 /*
 !/.gitignore
 !/README.md
@@ -16,6 +17,14 @@
 !/configs/task.yaml
 !/configs/train.yaml
 !/configs/arm_map.yaml
+!/configs/deploy.yaml
+!/configs/vision/
+/configs/vision/*
+!/configs/vision/README.md
+!/configs/vision/calibration.yaml
+!/configs/vision/camera.yaml
+!/configs/vision/markers.yaml
+!/configs/vision/pipeline.yaml
 
 !/scripts/
 /scripts/*
@@ -25,6 +34,41 @@
 !/scripts/build_scene.py
 !/scripts/scripted_demo.py
 !/scripts/build_placement_map.py
+!/scripts/real/
+/scripts/real/*
+!/scripts/real/run_real.py
+!/scripts/real/demo_check.sh
+!/scripts/vision/
+/scripts/vision/*
+!/scripts/vision/_common.py
+!/scripts/vision/setup_scene.py
+!/scripts/vision/auto_hand_eye.py
+
+# Real arm: the deploy loop, the vision pipeline, the arm driver and the lab's camera calibration
+!/requirements-real.txt
+!/drawer_deploy/
+/drawer_deploy/partner.py
+/drawer_deploy/backends/sim.py
+!/drawer_vision/
+/drawer_vision/bridge/
+/drawer_vision/calibration/intrinsics.py
+/drawer_vision/estimation/handle_locator.py
+/drawer_vision/markers/generate.py
+/drawer_vision/scene/camera_planner.py
+!/sim2real/
+/sim2real/*
+!/sim2real/__init__.py
+!/sim2real/arm_reference.py
+!/sim2real/kortex_utilities.py
+!/sim2real/mirror.py
+!/sim2real/mirror.yaml
+!/sim2real/real_arm.py
+!/sim2real/sim_arm.py
+!/sim2real/trajectories.py
+!/calibration/
+/calibration/*
+!/calibration/extrinsics.yaml
+!/calibration/hand_eye_poses/
 
 # Training runs: only the v10 policy (best model + configs)
 !/runs/
@@ -37,3 +81,4 @@
 
 __pycache__/
 *.pyc
+*.bak*

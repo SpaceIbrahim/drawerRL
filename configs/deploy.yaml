@@ -1,0 +1,75 @@
+# =============================================================================
+# Real-robot deployment: safety limits, staged testing, finishing, logging.
+# Used by scripts/real/*.py for BOTH the simulated rehearsal backend and the real arm.
+# =============================================================================
+
+control:
+  # 2026-11-25: relax() ignores this much joint droop (deg).  Grasp compliance relaxes every period; on the real arm that
+  # turned the joints' normal droop under gravity/load into a creep (hand sank 7 mm + dragged the drawer 1 cm in a 1.8 s
+  # hold).  0 = training behaviour.
+  relax_deadband_deg: 0.5
+  speed_scale: 1.0            # scales the policy's motion commands (0.3 for first real tests)
+  # Real arm only: multiplier on the joint speeds sent to the arm (1.0 = follow commands like the
+  # simulated servo does).  Tune with scripts/real/compare_log.py after a probe run.
+  speed_gain: 1.0
+  # Real arm only: grasp-compliance window (training: 0.02 m).  On the real arm camera lag + finger flex read the held bar
+  # 2-3.6 cm away, compliance dropped out mid-pull and the arm lifted the drawer (~16 N up, joint 2 at 114 %, lab
+  # 2026-11-19).  Rehearsal at 0.04: 20/20 (0.02: 19/20).
+  compliance_max_dist_m: 0.04
+
+safety:
+  joint_margin_stop_deg: 5.0  # abort if any joint gets this close to its limit
+  max_tcp_speed: 0.45         # m/s measured; abort above (something is running away)
+  workspace_margin: 0.03      # abort if the TCP leaves the controller workspace box by this much
+  # Joint torque (fraction of torque_limits):
+  torque_relax_fraction: 0.85 # above: stop pushing (pull the target back onto the hand)
+  torque_abort_fraction: 0.98 # at the limit ...
+  torque_abort_s: 1.0         # ... for this long: abort
+  torque_limits: [10, 20, 10, 7, 7, 7]  # 2026-12-01: J2 raised 14 -> 20 Nm (static gravity at x=60 cm is 11.4 Nm = 81% of 14 Nm, triggering RELAX every tick -> sag and ABORT at 5.9 cm; real pull peaks at 18.6 Nm cleanly)
+  use_torque: true            # set false if the real arm's torque estimates turn out to be unusable
+  # Vision:
+  vision_abort_s: 2.0         # drawer not seen for this long: abort (it is held still in the meantime)
+  handle_jump_m: 0.06         # a handle estimate that jumps more than this in one tick is ignored
+  max_duration_s: 25.0        # one attempt may not take longer than this (v9d: 20 -> 25, attempts are 22.5 s in sim)
+
+preflight:
+  start_pose_tol_deg: 10.0    # arm must be this close to the training start pose (run go_to_start.py)
+  max_initial_opening: 0.03   # drawer must start (nearly) closed
+  require_safe_placement: true  # drawer must be inside the trained + reachable region (placement map)
+
+# Don't push into the drawer past the handle bar (lab 2026-11-19: the hand pushed a slightly-open drawer shut).
+# Near the bar, motion INTO the drawer fades to zero as the TCP reaches stop_depth_m in front of the bar centre line.
+# Rehearsal: no effect on how deep the hand goes (the policy grasps by taking the bar deep into the gripper; it
+# reaches 0.2-1.2 cm past the bar centre line with or without the guard), success unchanged.  Kept off.
+# 2026-11-25 (lab e-stop: the fingers pressed into a fully closed drawer's face): the guard now also clamps the controller's
+# TCP target, unwinds the servo target when the hand is past the stop, and brakes the speed INTO the drawer at brake_a so
+# the hand can stop at stop_depth_m (the joint acceleration limits need ~2 cm otherwise).  Closed-drawer rehearsal: 10/10,
+# torque before the grasp 61-64 % (was 100 %), hand 3 mm past to 8 mm in front of the bar centre (was up to 21 mm past).
+push_guard:
+  enabled: true
+  near_m: 0.03                # active within this distance of the bar
+  stop_depth_m: 0.006         # 2026-12-01: 15 -> 6 mm now that RAY hand-eye + markers.yaml fix removed the +2 cm vision overshoot (15 mm pinched only the front edge of the bar; 6 mm grasps cleanly and opens 19.2 cm)
+  ramp_m: 0.015               # fade-out distance before that
+  brake_a: 0.03               # m/s^2: max deceleration assumed when braking toward the stop (0.08 still overshot 1 cm)
+
+finish:
+  success_hold_s: 0.5         # drawer must stay open this long
+  on_success: release_and_retreat   # release_and_retreat | hold
+  release_s: 1.2              # time given to the gripper to open
+  retreat_m: 0.04             # then back away from the handle along the drawer axis
+
+# Staged testing: run the stages in order on the real robot.
+#   approach : gripper stays open, stops `approach_stop_m` in front of the handle
+#   grasp    : closes on the handle, holds, releases, backs away (no pulling)
+#   full     : the whole task
+stages:
+  approach_stop_m: 0.05
+  grasp_hold_s: 1.5
+  grasp_closed_below: 0.4     # gripper_pos below this counts as "closed on something"
+  grasp_min_open: 0.0         # the real gripper reads 0.02 both shut on air AND around the handle bar (lab
+                              # 2026-11-19), so a grasp is told apart only by distance + a settled gripper
+  grasp_settle_s: 0.3         # ... and no longer closing for this long
+  grasp_max_dist_m: 0.03      # grasp stage: TCP this close to the handle centre
+
+logging:
+  dir: logs

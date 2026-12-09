@@ -108,7 +108,7 @@ Stable-Baselines3 only ever calls `reset()` and `step()`; everything else is hid
   "hidden".
 * Joint and gripper readings get small encoder-like noise.
 * **`build_observation()`** flattens everything into one list of numbers. It's a separate, public function on
-  purpose: on the real robot, the deploy code (not in this repository) calls **the same function** with real sensor and
+  purpose: on the real robot, `drawer_deploy/agents.py` calls **the same function** with real sensor and
   camera data, so the policy gets its inputs in exactly the format it was trained on.
 
 ### Other methods
@@ -168,7 +168,7 @@ handle position when closed and the opening direction.
 ## `controller.py`
 
 `DeltaController` turns the policy's action into arm motion. **The same class is used in simulation and on the real
-robot** (by the deploy code, not in this repository), so actions mean exactly the same thing in both.
+robot** (`drawer_deploy/`), so actions mean exactly the same thing in both.
 
 **The action:** `[dx, dy, dz, yaw, gripper]`, each in −1…1:
 * `dx, dy, dz` × 1.25 cm: move the gripper target;
