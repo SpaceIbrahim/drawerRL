@@ -1,7 +1,7 @@
 algorithm: SAC
-time_limit_hours: 6
+time_limit_hours: 12
 time_save_margin_s: 300
-total_timesteps: 100000000
+total_timesteps: 2500000
 n_envs: 5
 torch_threads: 2
 seed: 0
@@ -24,13 +24,17 @@ env_overrides: []
 ent_coef_min: 0.01
 sac_options:
   entropy_in_target: false
-  actor_warmup_steps: 50000
+  actor_warmup_steps: 0
   ent_coef_max: 0.3
-  zero_init_actor: true
+  zero_init_actor: false
   init_log_std: -2.0
-  explore_from_policy: true
-  residual_l2: 0.05
-curriculum: null
+  explore_from_policy: false
+  residual_l2: 0.0
+curriculum:
+  start_near_handle_prob: 0.3
+  near_handle_dist_m:
+  - 0.0
+  - 0.03
 placement_balance:
   every: 5000
   window: 100
@@ -44,10 +48,18 @@ schedule:
     - 0.0003
   - - 1.0
     - 3.0e-05
+  curriculum:
+    start_near_handle_prob:
+    - - 0.0
+      - 0.3
+    - - 0.4
+      - 0.3
+    - - 0.7
+      - 0.0
 SAC:
   learning_rate: 0.0003
   buffer_size: 1000000
-  learning_starts: 5000
+  learning_starts: 10000
   batch_size: 512
   tau: 0.005
   gamma: 0.99

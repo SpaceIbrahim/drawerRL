@@ -70,14 +70,15 @@
 !/calibration/extrinsics.yaml
 !/calibration/hand_eye_poses/
 
-# Training runs: only the v10 policy (best model + configs)
+# Training runs: only the included policy (best model, configs and its evaluations up to 2.5 M steps)
 !/runs/
 /runs/*
 !/runs/README.md
-!/runs/sac_v10/
-/runs/sac_v10/*
-!/runs/sac_v10/best/
-!/runs/sac_v10/configs/
+!/runs/sac_v10_nobase/
+/runs/sac_v10_nobase/*
+!/runs/sac_v10_nobase/best/
+!/runs/sac_v10_nobase/configs/
+!/runs/sac_v10_nobase/eval/
 
 __pycache__/
 *.pyc

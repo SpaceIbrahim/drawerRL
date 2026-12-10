@@ -14,7 +14,7 @@ Run everything from the project root with the project's Python, e.g.:
 | [`build_scene.py`](#build_scenepy) | Look at the simulated world | `scripts/build_scene.py --view` |
 | [`scripted_demo.py`](#scripted_demopy) | Watch a hand-written grasp-and-pull (no AI) | `scripts/scripted_demo.py --viewer` |
 | [`build_placement_map.py`](#build_placement_mappy) | Rebuild the arm map after a setup change (3 min) | `scripts/build_placement_map.py` |
-| [`train.py`](#trainpy) | Train a policy (one run capped at 6 h, `--resume` continues the budget) | `scripts/train.py --name my_run` |
+| [`train.py`](#trainpy) | Train a policy (2.5 M steps, about 3.3 h; `--resume` continues a run) | `scripts/train.py --name my_run` |
 | [`evaluate.py`](#evaluatepy) | Run a trained policy, watch it, count successes | `scripts/evaluate.py runs/<run> --which best --viewer` |
 
 ```mermaid
@@ -43,7 +43,7 @@ Builds the world (table, robot mount, Gen3 Lite, cabinet) from `configs/` and ei
 ## `scripted_demo.py`
 
 Runs the hand-written controller from [`drawer_rl/scripted.py`](../drawer_rl/README.md#scriptedpy): approach,
-insert, grasp, pull, hold. There's no neural network involved. It prints the phase, grasp state and drawer opening
+insert, grasp, pull, hold. There's no neural network involved, and the trained policy does not use it. It prints the phase, grasp state and drawer opening
 every 10 steps, then the final result.
 
 * `--viewer`: watch it live in 3D, in real time. The window stays open at the end until you close it.
@@ -60,21 +60,23 @@ Finds where the drawer can be placed so the arm can still **physically** open it
 (handle distance × drawer yaw × height). Required after changing the table, mount, drawer, start pose or controller
 limits, or training refuses to start. Takes about 3 minutes.
 
-The default grid (distance 0.48–0.76 m, yaw ±40°, height ±4 cm) reproduces the map `runs/sac_v10` was trained with.
+The default grid (distance 0.48–0.76 m, yaw ±40°, height ±4 cm) reproduces the map `runs/sac_v10_nobase` was trained with.
 `--r`, `--delta` and `--dz` (each MIN MAX STEP) change it. It also saves two pictures: `generated/arm_map.png` and
 `generated/table_guide.png`.
 
 ## `train.py`
 
 **Trains a policy** with Stable-Baselines3 (SAC by default, settings from `configs/train.yaml`) in 5 parallel
-copies of the environment.
+copies of the environment. The default config trains the included policy's setup for 2.5 M steps (about 3.3 h on
+our laptop). 30 % of training episodes start with the open gripper next to the handle; the evaluations always start
+at Home.
 
 ```bash
 .venv/bin/python scripts/train.py --name my_run
 ```
 
 It writes `runs/<name>/`:
-* `best/best_model.zip` + `best/vecnormalize.pkl`: the best policy found, tested every 400k steps (`eval_every` in `configs/train.yaml`);
+* `best/best_model.zip` + `best/vecnormalize.pkl`: the best policy found, tested on 100 new drawers every 400k steps (`eval_every` in `configs/train.yaml`);
 * `final_model.zip`, `replay_buffer.pkl`, `vecnormalize.pkl`: the state at the end;
 * `checkpoints/` every 500k steps, `tb/` TensorBoard logs, `eval/` test results;
 * `configs/`: a frozen copy of every config.
@@ -98,10 +100,10 @@ and opening per episode, then the success rate.
 * `--video file.mp4`: save the first 3 episodes;
 * `--episodes N`, `--stochastic`, `--set ...`.
 
-Watch the included v10 policy:
+Watch the included policy:
 
 ```bash
-.venv/bin/python scripts/evaluate.py runs/sac_v10 --which best --viewer
+.venv/bin/python scripts/evaluate.py runs/sac_v10_nobase --which best --viewer
 ```
 
 `evaluate.py` imports the algorithm list from `train.py`, so the two files belong together.

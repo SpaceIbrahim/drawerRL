@@ -1,35 +1,31 @@
 # =============================================================================
-# Training configuration (Stable-Baselines3) -- v10: v9d's residual RL, from the Kinova Home pose, one 6 h run.
+# Training configuration (Stable-Baselines3): the included policy, runs/sac_v10_nobase.
 #
-#   .venv/bin/python scripts/train.py --name sac_v10
-#   .venv/bin/python scripts/train.py --resume runs/sac_v10            # continues the SAME 6 h budget
-#   .venv/bin/python scripts/eval_placements.py runs/sac_v10 --episodes 200
+#   .venv/bin/python scripts/train.py --name my_run
+#   .venv/bin/python scripts/train.py --resume runs/my_run
+#   .venv/bin/python scripts/evaluate.py runs/my_run --which best --episodes 100
 #   .venv/bin/tensorboard --logdir runs
 #
-# v10 (asked 2026-11-24; the training settings below are v9d's): every episode starts at the Kinova Home pose
-# (robot.yaml start_qpos, start_turn_to_drawer false; task.yaml start_mode fixed) instead of the pre-grasp pose, and
-# the drawer is in front of the robot: handle 55-70 cm out, +-20 cm sideways, yaw +-30 deg, height +-2 cm
-# (task.yaml placement; arm map configs/arm_map.yaml rebuilt for Home, v9's kept as configs/arm_map_v9.yaml).
+# Plain SAC from scratch (no scripted controller in the action or the observation, task.yaml residual.enabled
+# false), from the Kinova Home pose, drawer handle 55-70 cm out, +-20 cm sideways, yaw +-30 deg, height +-2 cm.
+#   * 2.5 M environment steps (total_timesteps), about 3.3 h on our laptop (RTX 3060), 5 parallel environments.
+#     The best model was saved at 2.4 M steps (90 % of 100 evaluation drawers from Home).
+#   * 30 % of training episodes start with the open gripper 0-3 cm in front of the bar, so the policy finds the
+#     grasp early.  Evaluations always start at Home.
+#   * The schedules below are over the fraction of the 12 h time budget (time_limit_hours): the near-handle share
+#     fades 0.3 -> 0 between 40 % and 70 % of it and the learning rate decays 3e-4 -> 3e-5 over its last 30 %.  A
+#     2.5 M-step run ends at about 27 % of the budget, before either starts (as for the included model).
+#   * SAC without the entropy term in the critic target (sac_options), entropy weight kept in 0.01-0.3
+#   * best model = highest evaluation success over 100 drawers (then return), tested every 400 k steps
 #
-# v9d (docs/v9d.md) after sac_v9c (best 62.5 %, every failure an abort the policy chose; docs/v9c_research.md):
-#   * the action is the scripted base controller (drawer_rl/base_controller.py, 77.5 % on its own from the camera
-#     model) + 0.5 x the policy's residual (task.yaml residual); the policy starts at zero residual
-#   * SAC without the entropy term in the critic target (sac_options, "SACLite"), the critic trains alone for the
-#     first 50 k steps, the entropy coefficient is capped at 0.3
-#   * no exit to choose: a joint guard in the controller instead of driving into the joint-limit abort (task.yaml
-#     control.joint_guard); the abort stays as a hard stop, like on the real arm
-#   * a reward for closing the gripper on the bar (grasp_progress) and softer contact penalties while closing
-#   * full contact penalties from the start (no ramp, no gate: the base already grasps); no demonstrations
-#   * fresh start (the observation has the base action and phase, so v9c's networks do not fit)
-# The best model is chosen by evaluation SUCCESS over 100 episodes (40 gave 70 % for a 62.5 % model in v9c).
-# v9c's configuration is in runs/sac_v9c/configs, v8's in configs/v8/train*.yaml.
+# The drawer-face fine-tune (Table 4 of the report) used task.yaml reward.weights.face_contact 4, --init-from the
+# best model, learning rate 1e-4 and 3 h; success fell to 73.8 %, so it is not the included policy.
 # =============================================================================
 
 algorithm: SAC              # SAC (default, sample efficient) | PPO | TD3
-time_limit_hours: 6         # v10: hard cap on the whole run (training + evaluation); saving uses the last ~5 min
-                            #   (v9d: 12 h, but it plateaued after 2-3 h; the user asked whether 12 h was needed)
+time_limit_hours: 12        # hard cap on the whole run (training + evaluation); the schedules below are over it
 time_save_margin_s: 300
-total_timesteps: 100_000_000  # effectively unlimited: the time budget ends the run (~3-4 M steps in 6 h here)
+total_timesteps: 2_500_000    # the run stops here (about 3.3 h on our laptop); the 12 h time cap is a safety net
 n_envs: 5                   # parallel simulation processes (8 crashed the laptop; 7 filled RAM + swap;
                             #   audit: keep <= 5 on this laptop)
 torch_threads: 2            # CPU threads PyTorch may use in the learner process
@@ -44,9 +40,10 @@ env_configs:
   task: configs/task.yaml
 
 normalize_obs: true         # VecNormalize running mean/std on observations
-eval_every: 400_000         # timesteps between evaluations (~35 min; v9d: 100 episodes each take ~3 min)
+eval_every: 400_000         # timesteps between evaluations (~30 min; 100 episodes take ~3 min)
 eval_episodes: 100          # v9d: 40 -> 100 (sac_v9c's 70 % on 40 episodes was 62.5 % on 200)
-eval_select: success        # best model by evaluation success rate, then return
+eval_select: success        # best model by evaluation success rate, then return (clean_success: drawer-face fine-tune)
+clean_face_N: 5.0
 checkpoint_every: 500_000   # model + normalisation stats (kept, ~6 MB each) for picking checkpoints afterwards
 replay_buffer_every: 2_000_000   # replay buffer into one overwritten file (~0.4 GB), and at the end
 stop_after_zero_success_evals: 4 # stop early if it is clearly not learning ...
@@ -59,15 +56,17 @@ ent_coef_min: 0.01                      # v8 run 1's entropy coefficient collaps
 
 sac_options:                            # v9d: drawer_rl/sac_variants.py SACv9d (saved models load with SAC.load)
   entropy_in_target: false              # SACLite: alpha * log pi only in the actor loss, not in the TD target
-  actor_warmup_steps: 50_000            # residual RL: the critic learns the base controller's value first
+  actor_warmup_steps: 0
   ent_coef_max: 0.3                     # sac_v9c's coefficient tripled to 0.68
-  zero_init_actor: true                 # residual starts at 0 = the base controller ...
-  init_log_std: -2.0                    # ... with exploration std 0.14 (SB3's init: std 1 = +/- the full residual)
-  explore_from_policy: true             # no uniformly random actions before learning_starts
-  residual_l2: 0.05                     # actor loss + 0.05 x mean|Q| x |residual|^2: stay near the base unless the
-                                        #   critic clearly prefers otherwise (smoke run without it: residual 0.1 -> 0.7)
+  zero_init_actor: false                # SB3's usual initialisation
+  init_log_std: -2.0                    # (only used with zero_init_actor)
+  explore_from_policy: false            # random actions for the first learning_starts steps
+  residual_l2: 0.0                      # 0: it is applied to the whole action, so without a base it
+                                        #   would pull the policy toward "do not move"
 
 curriculum:                             # static training-only settings (the schedule below changes the probabilities)
+  start_near_handle_prob: 0.3           # the open gripper starts 0-3 cm in front of the bar
+  near_handle_dist_m: [0.0, 0.03]       #   (IK pose; kept at Home when not cleanly reachable).  Training only.
   # v10: no partly-open starts (v8-v9d: 10-25 % of episodes started 3-13 cm open, and the hand pushed those drawers
   # back toward shut before pulling).  The drawer always starts closed (task.yaml initial_opening 0-2 cm).
   # (v9c: no near-handle starts -- every episode starts at the pre-grasp pose, configs/task.yaml start_mode)
@@ -79,14 +78,16 @@ placement_balance:                      # v9c: re-weight the (r, yaw) placement 
   min_episodes: 10                      # a bin with fewer results counts as failing
 
 schedule:                               # [[fraction of the time budget, value], ...], piecewise linear
-  learning_rate: [[0.0, 3.0e-4], [0.7, 3.0e-4], [1.0, 3.0e-5]]   # v9d: fresh networks -> SAC's usual rate
-  # v9d: no penalty ramp and no success gate -- the base controller grasps from the first episode, so the full
-  # contact penalties (task.yaml) apply from the start; placements cover the full range from the start too
+  learning_rate: [[0.0, 3.0e-4], [0.7, 3.0e-4], [1.0, 3.0e-5]]
+  curriculum:
+    start_near_handle_prob: [[0.0, 0.3], [0.4, 0.3], [0.7, 0.0]]
+  # no penalty ramp and no success gate: the full contact penalties (task.yaml) and the full placement range apply
+  # from the start (ramping the penalties up collapsed v9b and v9c)
 
 SAC:
   learning_rate: 3.0e-4     # (overridden by schedule.learning_rate)
   buffer_size: 1_000_000    # v9: the task is broader and the run ~7x longer than v8's (300 k); ~0.4 GB of RAM
-  learning_starts: 5_000    # first update after this (v9d: the policy acts from step 0, sac_options.explore_from_policy)
+  learning_starts: 10_000   # 10 k random steps before the first update
   batch_size: 512
   tau: 0.005
   gamma: 0.99               # v8: the real-arm-matched task takes ~2x longer (2.1 s gripper, acceleration limits)

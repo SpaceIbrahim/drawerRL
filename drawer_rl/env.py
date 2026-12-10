@@ -150,6 +150,8 @@ class DrawerEnv(gym.Env):
         self.env_geoms = {i for i in range(m.ngeom)
                           if gb[i] in (self.cabinet_body, self.drawer_body, m.body("table").id)
                           and i not in handle_all}
+        # v10-nobase: the drawer FRONT (face) on its own -- the policy should grasp the bar without touching it
+        self.face_geoms = {m.geom("drawer_front").id}
 
         # ---------------- base frame ----------------
         mujoco.mj_forward(m, self.data)
@@ -751,6 +753,7 @@ class DrawerEnv(gym.Env):
         self.steps = 0
         self.success_count = 0
         self.succeeded = False          # latched once the drawer was held open long enough
+        self.face_peak = 0.0            # v10-nobase: highest drawer-face contact force this episode (N)
         self.reflex = False             # torque reflex fired this step (control.torque_reflex)
         self.n_reflex = 0
         self._torque_high_steps = 0     # consecutive steps with a joint at its limit (episode.torque_abort)
@@ -825,6 +828,7 @@ class DrawerEnv(gym.Env):
 
         state = self._task_state(a, self.last_action)
         self._side_force = state["handle_force_perp"]
+        self.face_peak = max(self.face_peak, float(state["face_force"]))
         reward, terms = self.reward_fn(state)
         ep = self.tc["episode"]
         opened = state["opening"] >= ep["success_opening"]
@@ -858,6 +862,7 @@ class DrawerEnv(gym.Env):
         self.last_action = a
         info = self._info(state, terms)
         info["is_success"] = bool(self.succeeded)
+        info["face_peak"] = float(self.face_peak)            # v10-nobase: episode so far (evaluation: clean openings)
         info["torque_abort"] = bool(self.torque_aborted)
         info["joint_limit_abort"] = bool(self.joint_aborted)
         if self.residual:
@@ -913,6 +918,18 @@ class DrawerEnv(gym.Env):
                     elif a in self.finger_l_geoms or a in self.finger_r_geoms:
                         finger_bad = True       # fingers on the drawer front / cabinet / table
         return grasp_l, grasp_r, bad, finger_bad
+
+    def _face_force(self) -> float:
+        """v10-nobase: total contact force (N) between the robot (body and fingers) and the drawer FRONT (face).
+        In sac_v10 / sac_v10_nobase it was the fingertips, ~1 s before the grasp: the hand coasting in past the bar."""
+        d, f6, total = self.data, np.zeros(6), 0.0
+        robot = self.robot_body_geoms | self.finger_l_geoms | self.finger_r_geoms
+        for i in range(d.ncon):
+            c = d.contact[i]
+            if (c.geom1 in robot and c.geom2 in self.face_geoms) or (c.geom2 in robot and c.geom1 in self.face_geoms):
+                mujoco.mj_contactForce(self.model, d, i, f6)
+                total += abs(float(f6[0]))
+        return total
 
     def _impact_force(self) -> float:
         """v10: total contact force (N) between the robot (body and fingers) and the cabinet, the drawer front or the
@@ -998,6 +1015,7 @@ class DrawerEnv(gym.Env):
             "bad_contact": bad,
             "finger_bad_contact": finger_bad,
             "impact_force": self._impact_force(),                        # v10: N, robot against cabinet/drawer/table
+            "face_force": self._face_force(),                            # v10-nobase: N, robot against the drawer face
             "dt": self.dt,
             "opening": opening,
             "prev_opening": self.prev_opening,
@@ -1065,6 +1083,8 @@ class DrawerEnv(gym.Env):
                 "pregrasp_start": bool(getattr(self, "pregrasp_start", False)),
                 "grasped": bool(state["grasped"]), "bad_contact": bool(state["bad_contact"]),
                 "impact_force": float(state["impact_force"]),
+                "face_force": float(state["face_force"]),
+                "face_touch": bool(state["face_force"] > 2.0),     # v10-nobase: touching the drawer face (> 2 N)
                 "finger_bad_contact": bool(state["finger_bad_contact"]),
                 "handle_force_perp": state["handle_force_perp"], "handle_force_par": state["handle_force_par"],
                 "max_torque_frac": float(state["torque_frac"].max()),

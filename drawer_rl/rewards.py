@@ -35,6 +35,12 @@ class DrawerReward:
         "grasp_progress": +1, "joint_guard": -1,
         # v10: how HARD the robot presses on the cabinet, drawer front or table (per impact_scale_N above impact_free_N)
         "impact": -1,
+        # v10-nobase: the robot touching the drawer FRONT (face), per face_scale_N above face_free_N.  Applied OUTSIDE
+        # penalty_total_cap (and not reduced while closing): inside the cap a 100 N fingertip hit cost < 1 % of an
+        # episode's return, while rushing in a little sooner earned far more, so both policies drove the fingertips
+        # into the face.  The face is avoidable (a grasp 4-12 mm in front of the bar centre never touches it and opens
+        # as often), so this cannot become the sac_v9b "stop touching the handle" trap.
+        "face_contact": -1,
     }
 
     def __init__(self, reward_cfg: dict, success_opening: float):
@@ -51,6 +57,10 @@ class DrawerReward:
         self.torque_free = reward_cfg.get("torque_free_fraction", 0.85)
         self.impact_free = float(reward_cfg.get("impact_free_N", 20.0))
         self.impact_scale = float(reward_cfg.get("impact_scale_N", 20.0))
+        self.face_free = float(reward_cfg.get("face_free_N", 2.0))
+        self.face_scale = float(reward_cfg.get("face_scale_N", 10.0))
+        fc = reward_cfg.get("face_cap")                 # per-step bound c*tanh(x/c) of the face term (None: unbounded)
+        self.face_cap = None if fc in (None, 0) else float(fc)
         self.joint_margin_free = np.radians(reward_cfg.get("joint_limit_free_deg", 10.0))
         # v8 phase 2 (docs/v8_training_diagnosis.md): bound the two contact penalties per step with c*tanh(x/c).
         # Unbounded, a forceful opening scored BELOW hovering, so fine-tuning unlearned the task; bounded, pushing
@@ -133,7 +143,10 @@ class DrawerReward:
             * float(np.clip(1.0 - s.get("gripper_pos_true", s.get("gripper_pos", 1.0)), 0.0, 1.0)),
             "joint_guard": float(s.get("joint_guard", 0.0)),
             "impact": max(0.0, float(s.get("impact_force", 0.0)) - self.impact_free) / self.impact_scale,
+            "face_contact": max(0.0, float(s.get("face_force", 0.0)) - self.face_free) / self.face_scale,
         }
+        if self.face_cap:
+            terms["face_contact"] = float(self.face_cap * np.tanh(terms["face_contact"] / self.face_cap))
         phi = self._closure_phi(s)
         terms["grasp_progress"] = self.shaping_gamma * phi - self._phi
         self._phi = phi
@@ -145,7 +158,8 @@ class DrawerReward:
             for k in ("handle_side_force", "torque_saturation", "finger_contact"):
                 terms[k] *= self.closing_scale
         pos = sum(self.w[k] * v for k, v in terms.items() if self.TERMS[k] > 0)
-        neg = sum(self.w[k] * v for k, v in terms.items() if self.TERMS[k] < 0)
+        neg = sum(self.w[k] * v for k, v in terms.items() if self.TERMS[k] < 0 and k != "face_contact")
         if self.total_cap:
             neg = self.total_cap * np.tanh(neg / self.total_cap)
+        neg += self.w["face_contact"] * terms["face_contact"]      # v10-nobase: outside the total cap (see TERMS)
         return float(pos - neg), terms

@@ -19,8 +19,8 @@ how its actions move the arm, and how each step is scored.
 | [`kinematics.py`](#kinematicspy) | Maths | Rotation helpers and inverse kinematics |
 | `placement.py` | **v9 placements** | The drawer anywhere on the table: (bearing, distance, yaw, height) ↔ cabinet pose, the arm map, table fit, sampling |
 | `schedules.py` | Time-capped training | Wall-clock time budget and schedules over the fraction of it used |
-| `base_controller.py` | **v9d base controller** | The scripted reach → insert → grasp → pull, reading only the policy's state dict; the residual policy corrects it |
-| `sac_variants.py` | **v9d SAC** | SAC without the entropy term in the critic target, critic warm-up, entropy-coefficient cap, pull toward zero residual |
+| `base_controller.py` | v9d base controller | A scripted reach → insert → grasp → pull for the older residual setup (`task.yaml` `residual`); **off for the included policy** |
+| `sac_variants.py` | SAC options | SAC without the entropy term in the critic target and with the entropy weight capped (`train.yaml` `sac_options`); the residual-only options are off |
 | `demos.py` | v9c demonstrations | Records scripted episodes and mixes them into SAC batches |
 | [`placement_map.py`](#placement_mappy) | Placement map (v6-v8) | Which drawer positions around one spot the arm can open; sampling only those |
 | [`reachability.py`](#reachabilitypy) | Feasibility checker | Tests whether the arm can physically open the drawer at a given placement |
@@ -56,7 +56,7 @@ policy action (5 numbers in −1…1)
    → MuJoCo: 25 physics steps of 2 ms
    → env.py: read positions, contacts, forces
    → rewards.py: score the step
-   → env.py: build the noisy observation (37–41 numbers)
+   → env.py: build the noisy observation (47 numbers)
    → back to the policy
 ```
 
@@ -80,11 +80,14 @@ Stable-Baselines3 only ever calls `reset()` and `step()`; everything else is hid
 
 ### `reset()`: the start of every episode
 * `_randomize()` creates a new situation:
-  * the drawer's distance and rotation drawn together from the placement map, plus small sideways and height shifts;
-  * slide and handle friction, motor stiffness and grip force;
-  * a constant handle-position error, like an imperfect camera calibration.
-* The arm goes to the start pose plus small noise, with the gripper open and the drawer 0–1 cm open; the physics
-  settles for 50 steps.
+  * the drawer placement (handle 55–70 cm away, ±20 cm sideways, ±30° yaw, ±2 cm height), drawn only from cells of
+    the arm map where the arm can open it;
+  * drawer friction (×0.6–10), damping, mass and side-load friction, handle size and friction, motor stiffness and
+    grip force (×0.9–1.2);
+  * a constant camera error (up to ±6 mm and ±1.5°), like an imperfect calibration.
+* The arm goes to the Kinova Home pose plus small noise, with the gripper open and the drawer 0–2 cm open; the
+  physics settles for 50 steps. During training, 30 % of episodes instead start with the open gripper 0–3 cm in front
+  of the bar (`set_curriculum`); evaluations always start at Home.
 * Random action delay (0–100 ms) and camera delay are chosen for the episode, and the first observation is returned.
 
 ### `step(action)`: every 50 ms
@@ -172,7 +175,7 @@ robot** (`drawer_deploy/`), so actions mean exactly the same thing in both.
 
 **The action:** `[dx, dy, dz, yaw, gripper]`, each in −1…1:
 * `dx, dy, dz` × 1.25 cm: move the gripper target;
-* `yaw` × 0.05 rad: turn the gripper (limited to ±30°);
+* `yaw` × 0.05 rad: turn the gripper φ (limited to ±45° from facing the drawer);
 * `gripper`: −1 closed … +1 open.
 
 What `step(action, data)` does:
@@ -212,17 +215,25 @@ multiplied by its weight from `task.yaml` (`reward.weights`):
 | `reach` | `1 − tanh(10 × distance gripper→handle)` | Getting close: 0.04 at 20 cm, 0.54 at 6 cm, 0.90 at 1 cm |
 | `align` | `cos(angle between gripper and drawer)⁸` | Pointing straight into the drawer |
 | `grasp` | 1 if both fingers touch the bar **and** the gripper is mostly closed | Really holding the handle |
+| `grasp_progress` | Potential-based: rises as the gripper closes with the bar between the pads | Closing on the handle |
 | `open` | `opening / 15 cm`, capped at 1, **only while grasping** | Having the drawer open |
 | `open_progress` | Progress towards 15 cm this step ÷ 15 cm; **only while grasping**, closing always counts against | Pulling, but not past the target |
 | `success` | 1 if ≥ 15 cm open **while grasping** | Reaching and holding the goal |
 | `off_axis` | Gripper speed sideways to the drawer axis while grasping | Pulling crooked |
 | `collision` | 1 if the arm body touches the cabinet or table | Hitting things |
+| `impact` | Contact force with the cabinet, drawer or table above 20 N, ÷ 20 N | Hitting things hard |
 | `finger_contact` | 1 if a finger touches anything but the handle | Hooking the drawer edge |
 | `drawer_speed` | Drawer speed above 0.25 m/s | Yanking |
 | `handle_side_force` | Sideways/vertical/inward handle force above 5 N, ÷ 10 N | Wedging the handle (the audit's main finding) |
-| `torque_saturation` | Per joint, how far above 85 % of its torque limit | Running joints where the real arm faults |
+| `torque_saturation` | Per joint, how far above 85 % of its torque limit (weight 0 in the included policy) | Running joints where the real arm faults |
 | `joint_limit` | How far inside the last 10° before a joint limit | Pushing joints past their limits |
+| `joint_guard` | Joint speed the controller's joint guard had to remove | Driving into joint limits |
+| `face_contact` | Robot force on the drawer front above 2 N, ÷ 10 N, **outside** the total cap (weight 0 in the included policy; the face-contact fine-tune used 4) | Fingertips pressing on the drawer front |
 | `action`, `action_rate`, `joint_vel` | Squared action, change in action, joint speeds | Large, jerky or fast motion |
+
+The penalties are bounded per step: contact penalties by `penalty_soft_cap`, and their weighted sum by
+`penalty_total_cap` (2.5 × tanh(P / 2.5)), so continuing on a hard drawer is never worse than ending early. While the
+gripper is closing on the bar, the contact penalties are scaled down (`closing_penalty_scale`).
 
 Many terms close **loopholes earlier policies found**:
 * opening rewards that only count while grasping (a policy hooked the drawer edge instead);

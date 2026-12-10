@@ -31,6 +31,7 @@ v9 keys (time-capped training, docs/v9_generalisation.md):
   sac_options: {entropy_in_target, actor_warmup_steps, ent_coef_max, residual_l2, explore_from_policy,
                 zero_init_actor, init_log_std}            v9d: drawer_rl/sac_variants.py SACv9d (residual RL)
   eval_select: success              best model = highest evaluation SUCCESS rate (then return), not return alone
+  eval_select: clean_success        v10-nobase: ... by openings with drawer-face contact <= clean_face_N (5 N) first
   replay_buffer_every: 2_000_000    save the replay buffer this often, overwriting one file (it is ~0.4 GB / 1 M)
   stop_rule_after_fraction: 0.4     the zero-success stop rule only applies after this much of the time budget
 """
@@ -58,7 +59,8 @@ from drawer_rl.env import DrawerEnv  # noqa: E402
 from drawer_rl.schedules import SuccessGate, TimeBudget, WallClockSchedule, piecewise  # noqa: E402
 
 ALGOS = {"SAC": SAC, "PPO": PPO, "TD3": TD3}
-INFO_KEYS = ("opening", "dist", "grasped", "bad_contact", "handle_force_perp", "max_torque_frac", "near_handle_start", "torque_reflex", "torque_abort", "joint_limit_abort", "pregrasp_start", "residual_abs")
+INFO_KEYS = ("opening", "dist", "grasped", "bad_contact", "handle_force_perp", "max_torque_frac", "near_handle_start", "torque_reflex", "torque_abort", "joint_limit_abort", "pregrasp_start", "residual_abs",
+             "face_force", "face_touch")
 
 
 def algo_class(name: str, tcfg: dict):
@@ -332,12 +334,16 @@ class SuccessEvalCallback(EvalCallback):
     drawer is held open afterwards).  Saves the matching normalisation statistics and ``best.json``; logs the
     placements of failed episodes to ``<run>/eval/failures.jsonl`` for diagnosis."""
 
-    def __init__(self, eval_env, best_dir: Path, run_dir: Path, budget: TimeBudget | None = None, **kw):
+    def __init__(self, eval_env, best_dir: Path, run_dir: Path, budget: TimeBudget | None = None,
+                 select: str = "success", clean_face_N: float = 5.0, **kw):
         kw.pop("best_model_save_path", None)
         kw.pop("callback_on_new_best", None)
         super().__init__(eval_env, best_model_save_path=None, **kw)
         self.best_dir, self.run_dir, self.budget = Path(best_dir), Path(run_dir), budget
-        self.best = (-1.0, -np.inf)
+        # v10-nobase: select "clean_success" = best by openings whose drawer-face contact peak stayed <= clean_face_N,
+        # then success, then return
+        self.select, self.clean_face_N = select, float(clean_face_N)
+        self.best = (-1.0, -1.0, -np.inf) if select == "clean_success" else (-1.0, -np.inf)
         self._n_evals = 0
         self._ep_infos = []
 
@@ -345,7 +351,8 @@ class SuccessEvalCallback(EvalCallback):
         super()._log_success_callback(locals_, globals_)
         if locals_["done"]:
             info = locals_["info"]
-            self._ep_infos.append({k: info.get(k) for k in ("is_success", "opening", "torque_abort", "joint_limit_abort",
+            self._ep_infos.append({k: info.get(k) for k in ("is_success", "face_peak", "opening", "torque_abort",
+                                                             "joint_limit_abort",
                                                              "placement_theta_deg", "placement_r", "placement_delta_deg",
                                                              "placement_dz", "handle_length")})
 
@@ -358,12 +365,19 @@ class SuccessEvalCallback(EvalCallback):
             succ = float(np.mean(self._is_success_buffer)) if self._is_success_buffer else 0.0
             ret = float(self.last_mean_reward)
             fails = [e for e in self._ep_infos if not e.get("is_success")]
+            eps = self._ep_infos or [{}]
+            touch = float(np.mean([(e.get("face_peak") or 0.0) > self.clean_face_N for e in eps]))
+            clean = float(np.mean([bool(e.get("is_success")) and (e.get("face_peak") or 0.0) <= self.clean_face_N
+                                   for e in eps]))
+            self.logger.record("eval/clean_success_rate", clean)
+            self.logger.record("eval/face_touch_rate", touch)
             (self.run_dir / "eval").mkdir(parents=True, exist_ok=True)
             with open(self.run_dir / "eval" / "failures.jsonl", "a") as fh:
                 fh.write(json.dumps({"steps": int(self.num_timesteps), "success": succ, "failed": fails},
                                     default=float) + "\n")
-            if (succ, ret) > self.best:
-                self.best = (succ, ret)
+            key = (clean, succ, ret) if self.select == "clean_success" else (succ, ret)
+            if key > self.best:
+                self.best = key
                 self.best_dir.mkdir(parents=True, exist_ok=True)
                 self.model.save(str(self.best_dir / "best_model"))
                 venv = self.model.get_vec_normalize_env()
@@ -371,10 +385,11 @@ class SuccessEvalCallback(EvalCallback):
                     venv.save(str(self.best_dir / "vecnormalize.pkl"))
                 (self.best_dir / "best.json").write_text(json.dumps(
                     {"steps": int(self.num_timesteps), "success": succ, "mean_return": ret,
+                     "clean_success": clean, "face_touch_rate": touch, "clean_face_N": self.clean_face_N,
                      "episodes": len(self._is_success_buffer),
                      "time_fraction": None if self.budget is None else round(self.budget.fraction(), 4)}, indent=1))
-                print(f"New best model: success {succ * 100:.0f} %, return {ret:.0f} at {self.num_timesteps} steps",
-                      flush=True)
+                print(f"New best model: success {succ * 100:.0f} % (clean {clean * 100:.0f} %, face touched "
+                      f"{touch * 100:.0f} %), return {ret:.0f} at {self.num_timesteps} steps", flush=True)
         return cont
 
 
@@ -642,8 +657,9 @@ def main():
     stop_rule = (StopOnZeroSuccess(tcfg["stop_after_zero_success_evals"], budget,
                                    float(tcfg.get("stop_rule_after_fraction", 0.0)))
                  if tcfg.get("stop_after_zero_success_evals") else None)
-    if tcfg.get("eval_select") == "success":
+    if tcfg.get("eval_select") in ("success", "clean_success"):
         evaluator = SuccessEvalCallback(eval_env, best_dir=run_dir / "best", run_dir=run_dir, budget=budget,
+                                        select=tcfg["eval_select"], clean_face_N=float(tcfg.get("clean_face_N", 5.0)),
                                         n_eval_episodes=tcfg["eval_episodes"], eval_freq=every,
                                         log_path=str(run_dir / "eval"), deterministic=True,
                                         callback_after_eval=stop_rule)

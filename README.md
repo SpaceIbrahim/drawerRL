@@ -1,57 +1,95 @@
-# drawerRL: teaching a Kinova Gen3 Lite to open a drawer
+# drawerRL: RL for Drawer Opening on a Kinova Gen3 Lite
 
-A robot arm that **finds a drawer handle, grasps it and pulls the drawer open**, trained with reinforcement learning
-in simulation and run on a real **Kinova Gen3 Lite** guided by a **ZED 2 camera**.
+A robot arm that **reaches a drawer handle, grasps it and pulls the drawer open**. It is trained with reinforcement
+learning (Soft Actor-Critic) in a MuJoCo simulation and runs on a real **Kinova Gen3 Lite**, with a **ZED 2 camera**
+giving it the drawer's position.
+
+GS/EECS 5324 A, Introduction to Robotics (Fall 2026-2027): Muhammad Ibrahim, Gorav Malhotra, Sanad Al Ajrami.
 
 | | |
 |---|---|
 | Robot | Kinova Gen3 Lite (6 joints + 2-finger gripper) |
-| Simulator | [MuJoCo](https://mujoco.org) 3.17, with the arm, the lab table and a cabinet built from real measurements |
+| Simulator | [MuJoCo](https://mujoco.org) 3, with the Gen3 Lite model from [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie), and the lab table and cabinet built from our measurements |
 | Learning | [Stable-Baselines3](https://stable-baselines3.readthedocs.io) **SAC** (Soft Actor-Critic) through a [Gymnasium](https://gymnasium.farama.org) environment |
-| Perception | ZED 2 stereo camera + ArUco tags on the cabinet |
-| Included policy | `runs/sac_v10`: opens 93 % of 500 unseen drawer placements in simulation, and opened the drawer in 13 of 13 attempts on the real arm (2026-11-25) |
+| Perception | ZED 2 camera, ArUco markers on the cabinet, OpenCV PnP and ZED depth |
+| Included policy | `runs/sac_v10_nobase`: 2.4 M training steps. It opens **90.8 %** of 500 unseen drawer placements in simulation (95.8 % with 45 s per attempt) |
+| Real arm | **22 of 30** attempts opened the drawer |
+| Video | <https://youtu.be/k4iXMiITEek?si=04_Nvxd1p7aROApU> |
 
 **Contents:** [Overview](#overview) · [Results](#results) · [How it works](#how-it-works) ·
 [Setup](#setup) · [Running in simulation](#running-in-simulation) · [Training your own policy](#training-your-own-policy) ·
 [Running on the real arm](#running-on-the-real-arm) · [Repository layout](#repository-layout) ·
-[Project history](#project-history) · [Acknowledgements](#acknowledgements)
+[Project history](#project-history) · [References](#references)
 
 ---
 
 ## Overview
 
-**The task.** The arm starts at its Home pose. A cabinet stands on the table in front of it: 55–70 cm from the robot,
-up to 20 cm to either side, turned up to ±30°. The arm has to reach the handle, close the gripper on it and pull the
-drawer at least **15 cm** open within 22.5 seconds, without hitting the cabinet or straining its joints.
+**The task.** The arm starts at the Kinova factory Home pose. One measured cabinet stands on the table in front of it,
+with its handle 55–70 cm from the robot base, up to 20 cm to either side, turned up to ±30° and ±2 cm in height.
+The arm has to grasp the handle and pull the drawer at least **15 cm** open within 22.5 s, without pushing the handle
+sideways, lifting it or letting go of it.
 
 **The approach.**
 
-1. **A simulation that matches the real arm.** The arm model, its joint speed and acceleration limits, the gripper's
-   2.1 s close time, the robot mount and the table were measured on the real Gen3 Lite and put into MuJoCo. The
-   simulated arm's kinematics match the real one to within 0.01 mm.
-2. **Randomisation.** Every training episode places the drawer somewhere new, only where the arm can physically open
-   it (precomputed in an "arm map"), and randomises drawer friction, grip force, delays and camera noise, so the
-   policy can't memorise one motion.
-3. **Residual reinforcement learning.** A hand-written controller does reach → insert → grasp → pull. The neural
-   network sees the same state and adds a correction on top of the controller's command. SAC trains the
-   network to maximise a reward for reaching, grasping and opening, minus penalties for collisions, crooked pulls,
-   yanking and joint strain.
-4. **Vision on the real arm.** On the real robot the drawer state (handle position, drawer direction, how far it's
-   open) comes from ArUco tags seen by the ZED 2, in exactly the format the policy was trained on.
-5. **A safe deploy loop.** The policy runs at 20 Hz through the same controller as in simulation. A safety monitor
-   stops the arm if a joint nears its limit or its torque limit, the gripper leaves its workspace or moves too
-   fast, or the camera loses the drawer.
+1. **A simulation built from measurements.** We measured the cabinet (34.5 × 39.5 × 49 cm, with a 10.5 cm bar handle
+   that stands 3 cm off the drawer front and leaves 1.9 cm for the fingers) and the lab table, and built both in MuJoCo.
+   The arm's joint speed and acceleration limits, its 2.1 s gripper and its mount come from the real Gen3 Lite.
+2. **Domain randomisation.** Every episode places the drawer somewhere new, only where the arm can physically open
+   it, and randomises the drawer friction, the grip force, delays and sensor noise. This stops the policy from
+   memorising one motion.
+3. **SAC with a staged reward.** The policy commands the gripper directly. Approaching pays a little, holding the
+   handle pays more and opening pays the most. Opening is only rewarded while the handle is actually grasped.
+4. **Vision on the real arm.** ArUco markers seen by the ZED 2 give the handle position, the drawer's opening direction
+   and how far it is open, in the robot base frame. These are the same values the simulator gives the policy, so the
+   trained policy runs unchanged on the real arm.
+5. **A safety layer.** The policy runs at 20 Hz through the same controller as in simulation. A safety monitor,
+   independent of the policy, stops the arm if something goes wrong.
 
 ---
 
 ## Results
 
-| | Success | Notes |
-|---|---|---|
-| v10 policy, simulation | **93.0 %** of 500 unseen placements | The hand-written controller alone: 93.4 %. The learned correction doesn't add successes, but makes contact with the cabinet a little gentler (attempts over 200 N: 55 vs 67) |
-| v10 policy, real arm | **13 / 13** full openings (2026-11-25) | Drawer turned from 20° right to 19° left, opened ~19 cm in ~12 s |
+**Training.** In each periodic evaluation (100 new drawers, starting from Home), success rose from 60 % at 0.4 M
+steps to 86 % at 0.8 M and peaked at **90 % at 2.4 M steps** (about 3 hours), out of 2.5 M steps in total. The
+included model is that 2.4 M checkpoint.
 
-The real-arm runs use the same `runs/sac_v10` files included here.
+| Steps | 0.4 M | 0.8 M | 1.2 M | 1.6 M | 2.0 M | **2.4 M** |
+|---|---|---|---|---|---|---|
+| Drawers opened (of 100) | 60 | 86 | 87 | 86 | 89 | **90** |
+
+**Held-out test in simulation**: 500 new drawers from the training range, with the full physics and camera
+randomisation, starting from Home with deterministic actions.
+
+| | Opened |
+|---|---|
+| 22.5 s per attempt (as trained) | **454 / 500 = 90.8 %** (95 % CI 87.9–93.0 %) |
+| 45 s per attempt | 479 / 500 = 95.8 % |
+| 200 fully closed drawers, 22.5 s | 89.5 % |
+
+* Success depends mainly on distance: 95 % of handles 55–65 cm away were opened, but 83 % at 65–70 cm, where the arm
+  is nearly stretched out. Clockwise-turned drawers are harder (84 % against 92–95 %), and the far clockwise corner
+  is the weakest region (70 %).
+* Of the 46 failures, 32 grasped and pulled but stopped before 15 cm, usually because the bar slipped out of the
+  fingers and a re-grasp did not finish in time. 5 dragged the drawer open without holding the handle (not a
+  success), 5 grasped but did not pull, 3 never grasped and 1 hit the joint-limit safety stop. With 45 s, partial pulls
+  fall from 32 to 11.
+* The grip slips on heavy drawers: success was 95 % below 18 N of drawer friction but 78 % for the heaviest drawers
+  (24–30 N).
+
+**Vision.** The fitted cabinet pose was repeatable to under 0.2 mm over 30 frames, with about 1 px of corner error.
+The hand-eye calibration has a 0.5 mm residual. After we fixed the scale of the measured marker layout, the depth
+reading of the opening agreed with a ruler to within 0.7 mm.
+
+**Real arm.** The policy opened the drawer in **22 of 30** attempts at many positions and angles. Most failures came
+from the vision pipeline, not the policy:
+
+* The first attempts failed because the ArUco tag on the gripper used for hand-eye calibration was not flat (about
+  14 mm residual). We fixed this by mounting it on cardboard.
+* Two attempts failed with the drawer too far away and turned about 35°, outside the training range, where the arm
+  hit its joint limits.
+
+With the fixed pipeline and the drawer inside the training range, it opened the drawer every time.
 
 ---
 
@@ -60,28 +98,44 @@ The real-arm runs use the same `runs/sac_v10` files included here.
 ```mermaid
 flowchart LR
     subgraph EP [Every episode]
-        R[Random drawer placement,<br/>friction, delays, noise] --> O
+        R[Random drawer placement,<br/>friction, grip force,<br/>delays, noise] --> O
     end
-    O[Observation<br/>joints, gripper, handle,<br/>drawer axis, opening] --> B[Hand-written<br/>controller]
-    O --> P[Policy<br/>neural network 3×256]
-    B -->|base command| S((+))
-    P -->|correction| S
-    S -->|5 numbers: move x/y/z,<br/>turn, open/close| C[Controller<br/>IK + real arm limits]
-    C --> M[MuJoCo physics<br/>50 ms per step]
-    M --> RW[Reward<br/>reach, grasp, pull,<br/>minus penalties]
-    RW -->|SAC updates the network| P
+    O[Observation, 47 numbers<br/>joints, gripper, hand,<br/>handle, drawer axis, opening] --> P[SAC actor<br/>MLP 3×256]
+    P -->|5 numbers: hand x/y/z,<br/>gripper yaw, open/close| C[Cartesian controller<br/>IK + real arm limits]
+    C --> M[MuJoCo physics<br/>25 × 2 ms per step]
+    M --> RW[Reward<br/>reach, grasp, open,<br/>minus penalties]
+    RW -->|SAC updates actor + 2 critics| P
     M --> O
 ```
 
-* **Every 50 ms** (20 Hz) the policy sees the arm's joints and gripper, and the drawer state: handle position,
-  drawer direction and opening.
-* It outputs **5 numbers**: move the gripper in x, y and z, turn it about the vertical axis, and open or close it.
-  These are added to the hand-written controller's command (the correction can shift each number by up to half its
-  range).
-* A **controller** turns the command into joint motion with inverse kinematics, within the real arm's speed and
-  acceleration limits. The same controller code runs on the real arm.
-* The **reward** pays for getting close to the handle, grasping it and opening the drawer while holding it.
-* **SAC** trains the network for 6 hours (about 3–4 million steps) on one laptop GPU, in 5 parallel simulations.
+* **Observation (47 numbers), every 50 ms (20 Hz):** the six joint angles and velocities, the gripper opening, the hand
+  position and orientation, the handle position (also relative to the hand), the drawer's opening direction and its
+  current opening, the policy's previous action and two quantities from the motion controller. Everything is in the
+  robot base frame, turned to face the drawer, so the same behaviour works for any drawer bearing.
+* **Action (5 numbers in −1…1):** hand velocity in x, y and z (at most 1.25 cm per step), the gripper's yaw φ, and
+  gripper open/close. A Cartesian controller turns them into joint motion with inverse kinematics, within the real
+  arm's speed and acceleration limits. The same controller code runs on the real arm.
+* **Physics:** the drawer is a 1.5 kg body on a slide joint with up to 30 cm of travel, 3 N of friction and
+  8 N/(m/s) of damping. Every newton of sideways or vertical force on the handle adds 0.25 N of friction, so a
+  crooked pull binds the drawer.
+* **Randomisation per episode:** grip force ×0.9–1.2, drawer friction ×0.6–10 (up to about 30 N; our lab drawer needs
+  about 27 N), sensor noise (e.g. 3 mm on the handle position, 0.002 rad on the joint angles), and a constant camera
+  offset of up to ±6 mm and ±1.5°.
+* **Reward (staged):**
+
+  | Phase | Terms (weight) |
+  |---|---|
+  | Approach | reach (+1), align (+0.5) |
+  | Grasp | grasp (+4), grasp progress (+10) |
+  | Open (only while grasping) | open (+6), progress (+30), success (+10 per step at ≥ 15 cm) |
+  | Penalties | collision (−2), finger contact (−0.5), contact force above 20 N (−1), side force (−3), joint within 10° of its limit (−1), drawer faster than 0.25 m/s (−5), small smoothness terms |
+
+  All penalties together are capped at 2.5 per step, so continuing on a hard drawer always beats giving up.
+* **SAC:** actor and two critics with 3 hidden layers × 256, γ = 0.99, replay buffer 1 M, batch 512, learning rate
+  3×10⁻⁴, entropy weight tuned automatically within 0.01–0.3, 5 parallel environments, 3 gradient steps per step.
+  30 % of training episodes start with the open gripper next to the handle so the policy finds the grasp early, and
+  placements where the policy fails most are sampled more often (every 5,000 steps). Evaluations always start at
+  Home. All settings are in [`configs/train.yaml`](configs/README.md#trainyaml-the-learning-algorithm).
 
 ---
 
@@ -104,11 +158,11 @@ python3 -m venv .venv
 
 `requirements.txt` pins exact versions. Keep them: a saved policy needs the same library versions to load.
 
-**Check it works:** run the included policy on 10 random drawers without the viewer. It opens 93 % of drawers on
-average, so expect a success rate of roughly 80–100 %:
+**Check it works:** run the included policy on 10 random drawers without the viewer. It opens about 91 % of drawers,
+so expect a success rate of roughly 80–100 %:
 
 ```bash
-.venv/bin/python scripts/evaluate.py runs/sac_v10 --which best --episodes 10
+.venv/bin/python scripts/evaluate.py runs/sac_v10_nobase --which best --episodes 10
 ```
 
 For the real arm you also need the Kortex API and the ZED SDK: see [Running on the real arm](#running-on-the-real-arm).
@@ -125,7 +179,8 @@ Run every command from the repository folder.
 .venv/bin/python scripts/build_scene.py --view
 ```
 
-**Watch the hand-written controller** (no neural network), which shows the task is physically possible:
+**Watch a hand-written grasp-and-pull** (no neural network). It shows the task is physically possible in the
+simulation; the policy does not use it:
 
 ```bash
 .venv/bin/python scripts/scripted_demo.py --viewer
@@ -134,7 +189,7 @@ Run every command from the repository folder.
 **Watch the trained policy** open the drawer:
 
 ```bash
-.venv/bin/python scripts/evaluate.py runs/sac_v10 --which best --viewer
+.venv/bin/python scripts/evaluate.py runs/sac_v10_nobase --which best --viewer
 ```
 
 `--video out.mp4` saves a video instead, `--episodes N` sets how many drawers it tries, and `--help` lists every
@@ -149,13 +204,15 @@ option. [`scripts/README.md`](scripts/README.md) describes each script.
 .venv/bin/tensorboard --logdir runs        # in a second terminal: watch progress in the browser
 ```
 
-* The run is saved to `runs/my_run/`. The best model so far is in `runs/my_run/best/`, tested every 400,000 steps (about every 35 minutes).
-* A run stops after 6 hours (`time_limit_hours` in `configs/train.yaml`). Ctrl+C stops it early **and saves**.
-  `--resume runs/my_run` continues it.
+* `configs/train.yaml` trains the included policy's setup: **2.5 M steps**, about 3.3 h on our laptop.
+* The run is saved to `runs/my_run/`. The best model so far is in `runs/my_run/best/`, tested on 100 drawers from
+  Home every 400,000 steps.
+* Ctrl+C stops it early **and saves**. `--resume runs/my_run` continues it.
 * Watch the result with `scripts/evaluate.py runs/my_run --which best --viewer`.
 
-**Changing the setup.** All settings are YAML files in [`configs/`](configs/README.md): robot, drawer, table, task,
-reward, randomisation and training. Edit them, or change a value for one run from the command line:
+**Changing the setup.** All settings are YAML files in [`configs/`](configs/README.md): drawer measurements, robot,
+table, task, reward weights, randomisation ranges and SAC hyperparameters. Edit them, or change a value for one run
+from the command line:
 
 ```bash
 .venv/bin/python scripts/train.py --name stiff_drawer --set drawer.top_drawer.slide.frictionloss=6
@@ -175,12 +232,29 @@ reward, randomisation and training. Edit them, or change a value for one run fro
 > [!WARNING]
 > This moves a real robot. Keep a hand on the emergency stop, and test a new setup one stage at a time (step 4).
 
+**How it works.** The trained network runs in a 20 Hz loop. Each cycle reads the joints through the Kortex API, takes
+the latest drawer state from the vision thread, builds the same 47-number observation and sends the action through
+the same Cartesian controller as joint speeds to the arm.
+
+* **Vision.** Three ArUco markers on the drawer front and two on the cabinet top. Before each run, a closed-drawer
+  reference (30 frames, arm out of view) fits the cabinet pose (x, y, z, yaw) to all marker corners at once, with a
+  ZED depth plane on the drawer front as a second check on the yaw. During the run only the opening *s* changes. It is
+  measured from the drawer-marker corners (markers hidden by the arm are masked out using its joint angles) and from
+  the ZED depth of the drawer front, and the two are combined by a constant-velocity Kalman filter.
+* **Hand-eye calibration.** A tag on the gripper is seen by the camera at a list of arm poses, which gives the camera's
+  pose in the robot base frame (AX = XB).
+* **Safety.** A pre-flight check requires the arm near Home, the drawer closed and the cabinet inside the trained
+  range. During the attempt a safety monitor stops the arm if a joint comes within 5° of its limit, the hand exceeds
+  0.45 m/s or leaves its workspace, a joint stays at 98 % torque for 1 s, the drawer is unseen for 2 s, or the attempt
+  exceeds 25 s. A push guard fades out motion into the drawer near the bar. After the drawer is held 15 cm open for
+  0.5 s, the gripper opens and the hand backs away. The limits are in `configs/deploy.yaml`.
+
 **Hardware**
 
 * A Kinova Gen3 Lite on a wired network: the laptop on `192.168.1.x`, the arm at `192.168.1.10`
 * A ZED 2 camera on a USB 3 port, looking at the cabinet
 * The ArUco tags listed in [`configs/vision/markers.yaml`](configs/vision/README.md), printed and stuck on the
-  cabinet
+  cabinet. The cabinet must not move during an attempt (we weighed down the bottom drawer)
 * The camera's position relative to the robot in `calibration/extrinsics.yaml`. The included file is for our lab's
   camera position: recalibrate (step 5) for yours
 
@@ -222,20 +296,19 @@ reward, randomisation and training. Edit them, or change a value for one run fro
    ```
 3. **Open the drawer:**
    ```bash
-   .venv/bin/python scripts/real/run_real.py --agent runs/sac_v10 --stage full --speed-scale 1.0
+   .venv/bin/python scripts/real/run_real.py --agent runs/sac_v10_nobase --stage full --speed-scale 1.0
    ```
    Keep `--speed-scale 1.0`: slower speeds also slow the gripper, and the grasp times out. `--attempts N` runs
    several in a row: shut the drawer and repeat step 2 between attempts.
 4. **Testing a new setup:** first `--real fake --stage probe` (a dry run with a simulated arm), then
    `--stage approach` (stops in front of the handle), `--stage grasp` (also closes the gripper), and `--stage full`.
-5. **Only if the camera moved:** put tag 20 on the gripper and recalibrate. The arm moves through a list of poses,
-   and each move is checked in simulation first:
+5. **Only if the camera moved:** put tag 20 on the gripper, mounted flat (on cardboard), and recalibrate. The arm
+   moves through a list of poses, and each move is checked in simulation first:
    ```bash
    .venv/bin/python scripts/vision/auto_hand_eye.py calibration/hand_eye_poses/planned_poses_deg.json calibration/extrinsics.yaml
    ```
 
-Run logs are saved to `logs/real/`. The safety limits (joint torques, speeds, how close the gripper may push towards
-the handle) are in `configs/deploy.yaml`.
+Run logs are saved to `logs/real/`.
 
 ---
 
@@ -243,16 +316,16 @@ the handle) are in `configs/deploy.yaml`.
 
 | Folder | What's inside |
 |---|---|
-| [`drawer_rl/`](drawer_rl/README.md) | **The simulation and RL environment**: world and cabinet builders, controller, hand-written controller, reward, reachability |
+| [`drawer_rl/`](drawer_rl/README.md) | **The simulation and RL environment**: builds the MuJoCo scene and cabinet, the controller, the reward function and the Gymnasium environment |
+| [`configs/`](configs/README.md) | **Every setting** as YAML: drawer measurements, robot, table, task, reward weights, randomisation ranges, SAC hyperparameters, arm map |
+| [`runs/`](runs/README.md) | The included policy and its training evaluations; new training runs are saved here |
+| [`model/`](model/README.md) | The Kinova Gen3 Lite model from MuJoCo Menagerie |
 | [`scripts/`](scripts/README.md) | Command-line tools: view the world, train, evaluate, rebuild the arm map |
-| [`configs/`](configs/README.md) | **All settings** as YAML: robot, drawer, table, task, reward, randomisation, training, arm map |
-| [`runs/`](runs/README.md) | The included v10 policy, and where new training runs are saved |
-| [`model/`](model/README.md) | The Kinova Gen3 Lite arm model (MuJoCo Menagerie) |
-| `drawer_deploy/` | Real arm: the deploy loop that runs a policy on the arm (twin, controller, safety monitor, Kortex backend) |
-| `drawer_vision/` | Real arm: the vision pipeline (ZED 2 camera, ArUco detection, drawer state, camera calibration) |
+| `drawer_deploy/` | Real arm: the 20 Hz deploy loop (policy agent, controller twin, safety monitor, Kortex backend) |
+| `drawer_vision/` | Real arm: the vision pipeline (ZED 2 camera, ArUco detection, cabinet fit, opening tracking, hand-eye calibration) |
 | `sim2real/` | Real arm: the Kortex arm driver, and `mirror.py`, which moves the arm to named poses |
-| `scripts/real/`, `scripts/vision/` | Real arm: run the policy, preflight check, record the scene, recalibrate the camera |
-| [`configs/vision/`](configs/vision/README.md), `configs/deploy.yaml` | Real arm: camera, tags, vision pipeline and calibration settings, and the deploy loop's safety limits |
+| `scripts/real/`, `scripts/vision/` | Real arm: run the policy, pre-flight check, record the scene, recalibrate the camera |
+| [`configs/vision/`](configs/vision/README.md), `configs/deploy.yaml` | Real arm: camera, markers, vision pipeline and calibration settings, and the safety limits |
 | `calibration/` | The lab's camera pose (`extrinsics.yaml`) and the arm poses used to recalibrate it |
 | `requirements.txt`, `requirements-real.txt` | Python packages for simulation and training, and the extras for the real arm |
 
@@ -260,19 +333,28 @@ the handle) are in `configs/deploy.yaml`.
 
 ## Project history
 
-| Version | What changed | Result |
+Most progress came from fixing the simulation and the task, not from tuning SAC.
+
+| Version | What changed | Problem found / fixed |
 |---|---|---|
-| v1–v7 | Simulation, reward design and training with randomised placement, friction and noise | v7 opens the drawer 100 % of the time in its simulation. 20+ reward loopholes and physics bugs fixed along the way |
-| v8 | Simulation matched to the real arm: acceleration limits, 2.1 s gripper, 5 cm mount, measured table | 99 % in simulation; on the real arm it only worked for one drawer placement |
-| v9 | Drawer anywhere on the table, depth-based vision | Pure RL didn't generalise (25–62 %) |
-| v9d | Residual RL on top of the hand-written controller | 89 % on 400 test drawers |
-| **v10** | Start at Home, drawer in front of the robot | **93 %** in simulation, **13 / 13** on the real arm |
+| v1–v3 | First SAC policies, staged reward | Hovered at the 15 cm threshold, then hooked the drawer front. Cause: the simulated gripper squeezed with ~1000 N and closed instantly, pushing the bar out, so a real grasp was impossible |
+| v4 | Fixed gripper; opening paid only while grasping | First real grasps, but one memorised motion that failed with the drawer moved 2 cm |
+| v5–v6 | Random distance, then rotation; gripper-turn action | A fixed gripper angle opened 0–12 % of drawers turned 5°; clockwise drawers hit the wrist limit, so only reachable placements are sampled |
+| v7–v8 | Measured table, joint speeds, noise and delay | Wedged the handle (~33 N sideways), joints at their torque limit on 20–28 % of steps; fixed with the side-force penalty and a torque abort |
+| v9 | Drawer anywhere reachable, height ±4 cm; new vision | After the first lab session the policy failed when the drawer was slightly off |
+| **v10 (final)** | Start from Home; handle 55–70 cm, ±20 cm, ±30°, ±2 cm | **90.8 %** on 500 unseen drawers (`runs/sac_v10_nobase`) |
+| Fine-tune | Penalty on fingertip force against the drawer front (`reward.weights.face_contact`) | Hard contact fell from 55 % to 29 % of attempts, but success fell to 73.8 %, so we kept v10 |
 
 ---
 
-## Acknowledgements
+## References
 
+* T. Haarnoja, A. Zhou, P. Abbeel and S. Levine, "Soft actor-critic: Off-policy maximum entropy deep reinforcement
+  learning with a stochastic actor", ICML 2018.
+* [MuJoCo](https://mujoco.readthedocs.io), [Gymnasium](https://gymnasium.farama.org),
+  [Stable-Baselines3](https://stable-baselines3.readthedocs.io), [PyTorch](https://pytorch.org),
+  [OpenCV ArUco](https://docs.opencv.org/4.x/d5/dae/tutorial_aruco_detection.html) and
+  [PnP](https://docs.opencv.org/4.x/d5/d1f/calib3d_solvePnP.html),
+  [ZED SDK](https://www.stereolabs.com/docs), [Kortex API](https://github.com/Kinovarobotics/kortex).
 * Kinova Gen3 Lite model: [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie), BSD-3-Clause,
   © Kinova inc. (see [`model/kinova_gen3_lite/LICENSE`](model/kinova_gen3_lite/LICENSE)).
-* Built with [MuJoCo](https://mujoco.org), [Gymnasium](https://gymnasium.farama.org),
-  [Stable-Baselines3](https://stable-baselines3.readthedocs.io) and [PyTorch](https://pytorch.org).

@@ -23,8 +23,8 @@ grep -q 'solve_eye_to_hand_ray' drawer_vision/calibration/hand_eye.py && ok "RAY
   || bad "drawer_vision/calibration/hand_eye.py" "missing solve_eye_to_hand_ray: restore from the demo tag/zip"
 grep -qE 'size:\s*0\.0383' configs/vision/markers.yaml && ok "markers.yaml has the 0.9586x tag scale" \
   || bad "configs/vision/markers.yaml" "tag sizes are not 0.0383/0.0767: restore the 2026-12-01 version"
-[[ -f runs/sac_v10/best/best_model.zip || -d runs/sac_v10 ]] && ok "policy runs/sac_v10 present" \
-  || bad "runs/sac_v10 missing" "restore from backup"
+[[ -f runs/sac_v10_nobase/best/best_model.zip || -d runs/sac_v10_nobase ]] && ok "policy runs/sac_v10_nobase present" \
+  || bad "runs/sac_v10_nobase missing" "restore from backup"
 
 # 2. Environment
 if [[ -x "$VENV/bin/python" ]]; then ok "venv $VENV"; PY="$VENV/bin/python"; else bad "no venv at $VENV" "create it or edit VENV in this script"; PY=python3; fi
@@ -48,4 +48,4 @@ echo; echo "== Recording the closed-drawer reference (arm out of view, drawer sh
 "$PY" scripts/vision/setup_scene.py || { echo "== NO-GO: setup_scene failed, see the README, 'Running on the real arm'."; exit 1; }
 echo; echo "== GO. Next:"
 echo "   $PY -m sim2real.mirror goto rl_start"
-echo "   $PY scripts/real/run_real.py --agent runs/sac_v10 --stage full --speed-scale 1.0"
+echo "   $PY scripts/real/run_real.py --agent runs/sac_v10_nobase --stage full --speed-scale 1.0"

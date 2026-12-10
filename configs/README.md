@@ -62,7 +62,7 @@ Everything the code needs to know about the Kinova Gen3 Lite.
 | `arm_joints`, `arm_actuators` | Names of the 6 arm joints and their motors in the model |
 | `gripper` | Gripper motor and joint names, the control values for fully open (`0.96`) and fully closed (`-0.09`), and which finger bodies count as "touching the handle" when detecting a grasp |
 | `tcp` | The **tool centre point**, the spot between the finger pads that has to end up on the handle. It's the model's `ee_site` plus 8 mm forward. `approach_axis` / `finger_axis` say which way the gripper points and closes |
-| `start_tcp_pos` | Where the gripper starts each episode. v9: in the task frame (turned toward the drawer), 40 cm out at the nominal handle height; each episode turns it about joint 1 to face the drawer. The joint angles are found by inverse kinematics |
+| `start_qpos` | Where the arm starts each episode: the Kinova factory **Home** pose (0°, 344°, 75°, 0°, 300°, 0°). `start_tcp_pos` is an older start used only when `start_qpos` is not set |
 | `start_qpos_noise` | Random joint noise (rad) added at every reset, so the policy doesn't memorise one start |
 | `ik_preferred_qpos` | When several arm postures reach the start position, pick the one closest to Kinova's factory "Home" pose |
 | `joint_limits` | Extra joint limits; `null` uses the model's own |
@@ -98,7 +98,7 @@ front height is 14.5 cm on one page of the PDF and 13.5 cm on another, so it nee
 | Section | What it is |
 |---|---|
 | `table` | **The measured lab table:** 1.205 × 1.36 m. `robot_offset_on_table` places the robot on it. `robot_mount_height` is the 5 cm mount the real robot stands on (v8). `max_cabinet_overhang` 0.12 lets the cabinet hang up to 12 cm over the table edge, because the real table is too shallow for it at the nominal distance; clamp or weigh down the real cabinet |
-| `drawer_placement` | Where the cabinet stands, in the robot base frame: 0.60 m in front, **0.18 m to the robot's right** (straight ahead puts the wrist on a singularity), facing the robot |
+| `drawer_placement` | The cabinet's default spot for `build_scene.py` previews (0.60 m in front, 0.18 m to the robot's right). Training and evaluation place it per episode from `task.yaml` `randomization.placement` instead |
 | `physics` | 2 ms timestep, `implicitfast` integrator, **elliptic friction cone with `impratio` 50.** Without these, every grasp slipped off the fingertips |
 | `cameras` | Fixed cameras for previews and videos (`overview`, `side_view`, `drawer_closeup`) |
 | `render` | Image size and the free camera used for videos |
@@ -119,7 +119,7 @@ The biggest file: it defines what the policy controls, what it sees, how it's sc
 | `frequency_hz: 20` | The policy decides 20 times a second (every 50 ms) |
 | `mode: ee_delta` | Actions move the gripper in Cartesian space; inverse kinematics finds the joint motion |
 | `ee_max_step: 0.0125` | At most 1.25 cm per step = 0.25 m/s, the real Gen3 Lite's speed limit |
-| `ee_rotation_actions: yaw` | The policy can also turn the gripper left/right (±30°, `ee_max_yaw_deg`), for rotated drawers |
+| `ee_rotation_actions: yaw` | The policy can also turn the gripper left/right (up to ±45° from facing the drawer, `ee_max_yaw_deg`), for rotated drawers |
 | `actuation: velocity` | **v8:** the controller sends joint speeds, as on the real Kortex controller |
 | `joint_max_accel` | **v8:** per-joint acceleration limits measured on the real arm (shoulder and elbow are slow: 0.5 and 0.4 rad/s²) |
 | `velocity_kp`, `servo_max_lag` | How hard the controller corrects tracking error, and how far the motor target may run ahead |
@@ -128,15 +128,21 @@ The biggest file: it defines what the policy controls, what it sees, how it's sc
 
 ### `episode`: the rules of one attempt
 
-`max_steps` 300 (15 s). **Success** = drawer at least 15 cm open (`success_opening`) for 5 steps in a row, **while
+`max_steps` 450 (22.5 s; it was 15 s, but attempts that would have succeeded were cut off). **Success** = drawer at least 15 cm open (`success_opening`) for 5 steps in a row, **while
 grasping the handle** (`success_requires_grasp`). The episode doesn't end on success, so the policy learns to hold
 the drawer open.
 
 ### `observation`: what the policy sees
 
-`include` lists the 41 numbers, in order: joint angles and speeds, gripper opening, gripper position and
-orientation, handle position, handle minus gripper, drawer direction, drawer opening, controller state, previous
-action. `noise` adds realistic sensor and camera noise to each.
+`include` lists the **47 numbers**, in order: joint angles and speeds, gripper opening, gripper position and
+orientation, handle position, handle minus gripper, drawer direction, drawer opening, controller state (target lead
+and yaw), the handle and drawer axis seen from the gripper, and the previous action. Everything is in the robot base
+frame turned to face the drawer. `noise` adds sensor and camera noise to each (e.g. 3 mm on the handle position,
+0.002 rad on the joint angles).
+
+`residual` is `enabled: false`: the policy's 5 outputs are the action. (With it on, an older v9d/v10 option, a
+scripted controller's command is added to the policy's output and appears in the observation, which then has 56
+numbers.)
 
 ### `reward`: how each step is scored
 
@@ -147,10 +153,16 @@ action. `noise` adds realistic sensor and camera noise to each.
 |---|---|
 | `reach` 1: gripper close to the handle | `collision` 2: arm touching cabinet or table |
 | `align` 0.5: gripper pointing into the drawer | `finger_contact` 0.5: fingers touching anything but the handle |
-| `grasp` 2: both fingers on the bar, gripper closed | `handle_side_force` 3: pushing the handle sideways |
-| `open` 6: drawer open, while grasping | `torque_saturation` 2: joints near their torque limit |
-| `open_progress` 30: progress towards 15 cm, while grasping | `drawer_speed` 5: yanking faster than 0.25 m/s |
-| `success` 10: at 15 cm, while grasping | `off_axis`, `joint_limit`, `action`, `action_rate`, `joint_vel`: crooked, risky or jerky motion |
+| `grasp` 4: both fingers on the bar, gripper closed | `impact` 1: pressing on the cabinet, drawer or table harder than 20 N |
+| `grasp_progress` 10: closing the gripper on the bar | `handle_side_force` 3: pushing the handle sideways |
+| `open` 6: drawer open, while grasping | `joint_limit` 1: a joint within 10° of its limit |
+| `open_progress` 30: progress towards 15 cm, while grasping | `drawer_speed` 5: opening faster than 0.25 m/s |
+| `success` 10: per step at ≥ 15 cm, while grasping | `off_axis`, `joint_guard`, `action`, `action_rate`, `joint_vel`: crooked, risky or jerky motion |
+
+`penalty_total_cap` 2.5 bounds the sum of all penalties per step (2.5 × tanh(P / 2.5)), so continuing on a hard
+drawer is never worse than ending the attempt, and holding the handle (grasp 4) always beats hovering next to it.
+`torque_saturation` is 0. `face_contact` (fingertip force on the drawer front, outside the cap) is 0 in the included
+policy; the fine-tune that set it to 4 cut hard contact but lowered success to 73.8 %, so it was not kept.
 
 ### `randomization`: what changes every episode
 
@@ -158,14 +170,14 @@ Randomisation stops the policy memorising one exact motion, and covers what isn'
 
 | Key | What varies |
 |---|---|
-| `drawer_offset_x/_y`, `drawer_z`, `drawer_yaw_range_deg` | Drawer distance (−6…+9 cm), sideways (±2 cm), height (±1 cm) and rotation (±15°). Distance and rotation are drawn **together from the placement map**, so only openable placements are used |
-| `placement_map`, `placement_map_erode`, `validate_reachability` | Which map to use, a 1-cell safety margin around impossible placements, and a start-up check that the map matches the current settings |
-| `slide_damping_scale`, `slide_friction_scale`, `handle_friction_scale` | Drawer and handle friction ×0.6–1.6 / ×0.8–1.2 |
-| `actuator_kp_scale`, `gripper_force_scale` | Motor stiffness and grip force (real values not known exactly) |
-| `initial_opening` | Drawer starts 0–1 cm open |
+| `placement` | **Where the drawer goes:** handle 55–70 cm from the base (`r`), at most 20 cm to either side (`lateral_m`), turned ±30° (`delta_deg`), height ±2 cm (`dz`). Drawn only from the cells of `arm_map.yaml` where the arm can open the drawer, with a 1-cell safety margin and at least 10° from every joint limit. `balance` samples the (distance, yaw) bins where the policy fails more often |
+| `slide_friction_scale`, `slide_damping_scale`, `side_load_friction` | Drawer friction ×0.6–10 (3 N nominal → up to about 30 N; our lab drawer needs about 27 N), damping ×0.5–2.5, 0.1–0.4 N of rail friction per N of side load |
+| `gripper_force_scale`, `actuator_kp_scale`, `handle_friction_scale`, `drawer_mass_scale` | Grip force ×0.9–1.2, motor stiffness ×0.8–1.2, handle friction ×0.8–1.2, drawer mass ×0.7–1.5 |
+| `handle_geometry` | Handle length, bar thickness and finger clearance |
+| `initial_opening` | Drawer starts 0–2 cm open |
 | `action_delay_steps` | Commands arrive 0–100 ms late |
-| `handle_obs_bias_m` | A fixed handle-position error per episode, like an imperfect camera calibration |
-| `vision_delay_steps`, `vision_dropout_*` | Camera measurements arrive late, and sometimes freeze for 2–6 steps (a tag hidden by the gripper) |
+| `handle_obs_bias_m`, `vision_yaw_bias_deg` | A constant camera error per episode: up to ±6 mm in position and ±1.5° in rotation |
+| `vision_delay_steps`, `vision_dropout_*` | Camera measurements arrive 0–300 ms late, and sometimes freeze for 2–6 steps (a tag hidden by the gripper) |
 
 ---
 
@@ -174,15 +186,21 @@ Randomisation stops the policy memorising one exact motion, and covers what isn'
 | Key | Value | Meaning |
 |---|---|---|
 | `algorithm` | `SAC` | Soft Actor-Critic. `PPO` and `TD3` sections exist too |
-| `total_timesteps` | 1,000,000 | Simulation steps to train for (~2 h on the laptop) |
+| `total_timesteps` | 2,500,000 | Simulation steps to train for (about 3.3 h on our laptop) |
+| `time_limit_hours` | 12 | A hard time cap; the `schedule` entries are over the fraction of it used |
 | `n_envs` | 5 | Parallel simulations. More crashed the laptop (out of memory) |
 | `normalize_obs` | `true` | Rescale every input to a similar range (saved as `vecnormalize.pkl`) |
-| `eval_every` / `eval_episodes` | 20k / 10 | Test without exploration every 20k steps; the best result is saved as `best/best_model.zip` |
-| `checkpoint_every` | 100k | Save everything, for `--resume` after a crash |
-| `SAC.buffer_size` | 300k | Replay memory of past steps |
+| `eval_every` / `eval_episodes` | 400k / 100 | Test from Home without exploration on 100 new drawers; the highest success is saved as `best/best_model.zip` |
+| `checkpoint_every` | 500k | Save the model, for picking checkpoints and `--resume` |
+| `curriculum.start_near_handle_prob` | 0.3 | Share of training episodes that start with the open gripper 0–3 cm in front of the bar |
+| `placement_balance.every` | 5,000 | Steps between re-weighting the placement bins toward failures |
+| `schedule` | | Learning rate 3×10⁻⁴ decaying to 3×10⁻⁵ over the last 30 % of the time budget; near-handle starts fading to 0 between 40 % and 70 % of it. A 2.5 M-step run ends at about 27 % of the 12 h budget, before either starts |
+| `ent_coef_min`, `sac_options.ent_coef_max` | 0.01, 0.3 | The automatically tuned entropy weight is kept in this range |
+| `SAC.buffer_size` | 1,000,000 | Replay memory of past steps |
+| `SAC.learning_starts` | 10,000 | Random actions before the first update |
 | `SAC.batch_size`, `gradient_steps` | 512, 3 | Each update learns from 512 random past steps; 3 updates per round |
-| `SAC.gamma` | 0.99 | How far ahead it plans (~5 s) |
-| `SAC.policy_kwargs.net_arch` | `[256, 256, 256]` | The neural network: three hidden layers of 256 |
+| `SAC.gamma`, `tau` | 0.99, 0.005 | How far ahead it plans (~5 s at 20 Hz); how fast the target critics follow |
+| `SAC.policy_kwargs.net_arch` | `[256, 256, 256]` | Actor and critics: three hidden layers of 256 |
 | `env_configs` | | Which robot/drawer/scene/task files to train with |
 
 ---

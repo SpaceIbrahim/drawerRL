@@ -13,7 +13,7 @@ approach from the start pose and the whole 18 cm pull, joint margins >= 5 deg, n
 pose clear of the cabinet, and a scripted grasp-and-pull in full physics (drawer_rl/reachability.py).  The bearings
 a drawer can have on the real table are decided later, per sample (drawer_rl/placement.py).
 
-The default grid (r 0.48-0.76 m, delta +-40 deg, dz +-4 cm) is the one runs/sac_v10 was trained with; --r, --delta and
+The default grid (r 0.48-0.76 m, delta +-40 deg, dz +-4 cm) is the one runs/sac_v10_nobase was trained with; --r, --delta and
 --dz change it.
 
 Outputs: configs/arm_map.yaml, generated/arm_map.png (the map), generated/table_guide.png (where on the

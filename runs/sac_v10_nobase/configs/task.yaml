@@ -79,7 +79,7 @@ episode:
   joint_margin_abort_deg: 5.0
   abort_penalty: 250.0
 residual:
-  enabled: true
+  enabled: false
   scale: 0.5
   base:
     keep_direction: true
@@ -153,7 +153,7 @@ reward:
 randomization:
   placement:
     mode: table
-    arm_map: runs/sac_v10/configs/arm_map.yaml
+    arm_map: runs/sac_v10_nobase/configs/arm_map.yaml
     erode: 1
     min_joint_margin_deg: 10.0
     r:

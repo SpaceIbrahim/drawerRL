@@ -34,7 +34,7 @@ from drawer_deploy.twin import Twin  # noqa: E402
 from drawer_rl.config import PROJECT_ROOT, apply_overrides, load_env_config, load_yaml  # noqa: E402
 from drawer_deploy.placement import load_placement_map  # noqa: E402
 
-DEFAULT_AGENT = "runs/sac_v10"
+DEFAULT_AGENT = "runs/sac_v10_nobase"
 
 
 def make_agent(spec: str, policy_cfg: dict):

@@ -1,7 +1,0 @@
-{
- "steps": 800000,
- "success": 0.94,
- "mean_return": 5054.917790189999,
- "episodes": 100,
- "time_fraction": 0.1879
-}

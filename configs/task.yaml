@@ -145,9 +145,11 @@ episode:
 #   clip(base_action + scale * policy_action, -1, 1)
 # where the base is the scripted reach -> insert -> grasp -> pull controller reading the same camera-model state the
 # policy observes (77.5 % on its own over 200 test drawers).  The deploy PolicyAgent composes it the same way.
+# OFF for the included policy (runs/sac_v10_nobase): the policy sends the whole action itself, and the base's
+# action / phase are dropped from the observation (47 numbers instead of 56).
 residual:
-  enabled: true
-  scale: 0.5                # the policy can move the action by up to +/- 0.5 (of the full range) around the base
+  enabled: false
+  scale: 0.5               # the policy can move the action by up to +/- 0.5 (of the full range) around the base
   base:                     # ScriptedBase overrides (standoff_m, pull_speed, regrasp_dist_m, ...); defaults = scripted.py
     keep_direction: true    # v10: long moves from the start pose go straight to the handle (not diagonal)
     grasp_depth_m: 0.0      # v10: close on the bar's centre.  (-0.005, 5 mm in front, lowered the median contact peak
@@ -211,6 +213,10 @@ reward:
     grasp_progress: 10.0    # v9d: potential-based, gamma*phi' - phi with phi = bar between the pads x gripper closure;
                             #   pays while the gripper closes on the bar (~40 steps that earned ~0, docs/v9c_research.md)
     joint_guard: 0.5        # v9d: penalty per rad/s of joint speed the joint guard removed (control.joint_guard)
+    face_contact: 0.0       # penalty for the robot touching the drawer FRONT, per face_scale_N above face_free_N,
+                            #   outside penalty_total_cap (rewards.py).  0 = off, as in the included policy.  The
+                            #   fine-tune that tried 4.0 cut hard face contact from 55 % to 29 % of attempts but
+                            #   success fell to 73.8 %, so the policy trained without it was kept
   reach_scale: 10.0
   align_power: 8
   grasp_requires_both_fingers: true
@@ -222,6 +228,9 @@ reward:
   torque_free_fraction: 0.85
   impact_free_N: 20.0       # v10: contact force with the cabinet / drawer / table allowed without penalty
   impact_scale_N: 20.0      #      ... then 1 per this many N (bounded by penalty_soft_cap)
+  face_free_N: 2.0          # v10-nobase: drawer-face contact allowed without penalty (N)
+  face_scale_N: 10.0        #      ... then 1 per this many N
+  face_cap: 5.0             #      ... bounded per step by 5*tanh(x/5), i.e. at most 5 x weights.face_contact
   joint_limit_free_deg: 10.0
   # Contact penalties bounded per step with c * tanh(x / c) (v8 phase 2 onward; unbounded, a forceful opening scored
   # below hovering and fine-tuning unlearned the task -- docs/v8_training_diagnosis.md)
