@@ -2,7 +2,7 @@
 
 Every control period it looks at the measured arm state and the vision state and returns a
 verdict: OK, RELAX (stop pushing), HOLD (stand still this period) or ABORT (stop the robot).
-It is independent of the policy -- it also guards the scripted fallback and the probe.
+It is independent of the policy -- it also guards the probe.
 
 This is software supervision only.  It does NOT replace the physical e-stop, which must be
 within reach whenever the real arm is powered.

@@ -1,4 +1,4 @@
-"""Run a trained policy (or the probe / scripted agent) on the REAL Gen3 Lite with the ZED 2.
+"""Run a trained policy (or the probe) on the REAL Gen3 Lite with the ZED 2.
 
 The deploy loop (drawer_deploy/): kinematic twin, shared controller, safety monitor,
 finishing routine.  Only the robot (Kortex) and the drawer state (real camera) are real.
@@ -27,7 +27,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")   # kortex_api 2.6 + protobuf >= 4
 
-from drawer_deploy.agents import PolicyAgent, ProbeAgent, ScriptedAgent  # noqa: E402
+from drawer_deploy.agents import PolicyAgent, ProbeAgent  # noqa: E402
 from drawer_deploy.backends.kortex import KortexBackend  # noqa: E402
 from drawer_deploy.runner import STAGES, DeployRunner  # noqa: E402
 from drawer_deploy.twin import Twin  # noqa: E402
@@ -40,8 +40,6 @@ DEFAULT_AGENT = "runs/sac_v10_nobase"
 def make_agent(spec: str, policy_cfg: dict):
     if spec == "probe":
         return ProbeAgent(policy_cfg)
-    if spec == "scripted":
-        return ScriptedAgent(policy_cfg)
     return PolicyAgent(spec)
 
 
@@ -62,7 +60,7 @@ def confirm(args, text: str) -> bool:
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--agent", default=DEFAULT_AGENT, help="run dir, 'probe' or 'scripted'")
+    ap.add_argument("--agent", default=DEFAULT_AGENT, help="run dir or 'probe'")
     ap.add_argument("--stage", default="approach", choices=STAGES)
     ap.add_argument("--speed-scale", type=float, default=None, help="0.05..1 (default: deploy.yaml)")
     ap.add_argument("--attempts", type=int, default=1, help="attempts in a row (asks before each)")
@@ -78,7 +76,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     dcfg = apply_overrides(load_yaml("configs/deploy.yaml"), args.deploy_set)
-    if args.agent in ("probe", "scripted"):
+    if args.agent == "probe":
         policy_cfg = load_env_config()
         agent = make_agent(args.agent, policy_cfg)
     else:

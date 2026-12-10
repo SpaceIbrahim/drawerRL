@@ -12,7 +12,6 @@ Observations are built from a plain "state dict" in the ROBOT BASE frame by
 """
 from __future__ import annotations
 
-import contextlib
 import math
 
 import gymnasium as gym
@@ -24,7 +23,6 @@ from . import drawer_builder as DB
 from .config import load_env_config
 from .controller import DeltaController, rot_z
 from .kinematics import TCP, orientation_from_axes, rotation_error, solve_ik
-from .base_controller import ScriptedBase
 from .rewards import DrawerReward
 from .scene_builder import build_model
 
@@ -35,8 +33,6 @@ OBS_SIZES = {
     "target_lead": 3, "target_yaw": 1,
     # v9: handle position and drawer axis seen from the gripper (TCP frame) -- what the fingers must line up with
     "handle_in_tcp": 3, "axis_in_tcp": 3,
-    # v9d residual mode: the base controller's action this step (task frame, n_act values) and its phase (one-hot)
-    "base_phase": 4,
 }
 VISION_KEYS = ("handle_pos", "drawer_axis", "drawer_opening")     # measured by the camera on the real robot
 _VEC_KEYS = ("tcp_pos", "handle_pos", "drawer_axis", "target_lead")   # vectors turned into the task frame
@@ -76,8 +72,6 @@ def build_observation(state: dict, include: list[str], last_action: np.ndarray) 
             parts.append(np.asarray(state["tcp_rot"]).T @ np.asarray(state["drawer_axis"], float))
         elif k == "last_action":
             parts.append(last_action)
-        elif k == "base_action":           # v9d: already in the task frame (an action), not turned
-            parts.append(np.asarray(state["base_action"], np.float32))
         else:
             parts.append(np.atleast_1d(state[k]))
     return np.concatenate(parts).astype(np.float32)
@@ -183,18 +177,7 @@ class DrawerEnv(gym.Env):
         ep = tc["episode"]
         self.reward_fn = DrawerReward(tc["reward"], ep["success_opening"])
         self.obs_include = list(tc["observation"]["include"])
-        # v9d residual RL: the executed action is base controller + residual_scale x policy action
-        # (drawer_rl/base_controller.py; the base reads the same camera-model state the policy observes)
-        rcfg = tc.get("residual") or {}
-        self.residual = bool(rcfg.get("enabled", False))
-        self.residual_scale = float(rcfg.get("scale", 0.5))
-        self.base = ScriptedBase(tc, rcfg.get("base")) if self.residual else None
-        self.base_action = np.zeros(n_act, np.float32)
-        if self.residual and not all(k in self.obs_include for k in ("base_action", "base_phase")):
-            raise ValueError("task.residual.enabled needs base_action and base_phase in observation.include")
-        if not self.residual:          # residual off (e.g. --set task.residual.enabled=false): no base entries
-            self.obs_include = [k for k in self.obs_include if k not in ("base_action", "base_phase")]
-        obs_dim = sum(n_act if k in ("last_action", "base_action") else OBS_SIZES[k] for k in self.obs_include)
+        obs_dim = sum(n_act if k == "last_action" else OBS_SIZES[k] for k in self.obs_include)
         self.observation_space = spaces.Box(-np.inf, np.inf, shape=(obs_dim,), dtype=np.float32)
 
         # nominal values for domain randomisation
@@ -759,8 +742,6 @@ class DrawerEnv(gym.Env):
         self._torque_high_steps = 0     # consecutive steps with a joint at its limit (episode.torque_abort)
         self.torque_aborted = False
         self.joint_aborted = False      # a joint came within episode.joint_margin_abort_deg of its limit
-        if self.base is not None:
-            self.base.reset()
         state = self._task_state(self.last_action, self.last_action)
         self.reward_fn.reset(state)
         return self._obs(state), self._info(state, {})
@@ -795,26 +776,9 @@ class DrawerEnv(gym.Env):
         d.ctrl[self.arm_act] = q_target
         d.ctrl[self.grip_act] = grip
 
-    @contextlib.contextmanager
-    def raw_actions(self):
-        """Within this block step() executes the given action as is, without adding the base controller (v9d):
-        for the scripted controller, demonstrations and tests that drive the controller directly."""
-        prev, self.residual = self.residual, False
-        try:
-            yield self
-        finally:
-            self.residual = prev
-
-    def compose_action(self, policy_action) -> np.ndarray:
-        """The action sent to the controller: the policy's own (v1-v9c), or base + scale x residual (v9d)."""
-        a = np.clip(np.asarray(policy_action, np.float32), -1.0, 1.0)
-        if not self.residual:
-            return a
-        return np.clip(self.base_action + self.residual_scale * a, -1.0, 1.0).astype(np.float32)
-
     def step(self, action):
-        a = np.clip(np.asarray(action, np.float32), -1.0, 1.0)      # the policy's action (v9d: the residual)
-        self.executed_action = self.compose_action(a)
+        a = np.clip(np.asarray(action, np.float32), -1.0, 1.0)      # the policy's action
+        self.executed_action = a
         # simulated control latency (camera + network on the real robot): the action
         # chosen now is executed `action_delay` steps later
         self._action_queue.append(self.executed_action)
@@ -865,9 +829,6 @@ class DrawerEnv(gym.Env):
         info["face_peak"] = float(self.face_peak)            # v10-nobase: episode so far (evaluation: clean openings)
         info["torque_abort"] = bool(self.torque_aborted)
         info["joint_limit_abort"] = bool(self.joint_aborted)
-        if self.residual:
-            info["base_phase"] = self.base.phase
-            info["residual_abs"] = float(np.mean(np.abs(a)))
         obs = self._obs(state)
         return obs, reward, terminated, truncated, info
 
@@ -1069,9 +1030,6 @@ class DrawerEnv(gym.Env):
         for k, std in noise.items():
             if std and k in s and k not in VISION_KEYS:
                 s[k] = s[k] + self.np_random.normal(0, std, np.shape(s[k]))
-        if self.base is not None:            # v9d: the base controller acts on exactly what the policy observes
-            self.base_action = self.base.act(s)
-            s["base_action"], s["base_phase"] = self.base_action, self.base.phase_onehot()
         self.measured_state = s
         obs = build_observation(s, self.obs_include, self.last_action)
         # never hand NaN/inf to the learner (would poison VecNormalize and the replay buffer)

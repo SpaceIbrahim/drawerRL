@@ -140,10 +140,6 @@ and yaw), the handle and drawer axis seen from the gripper, and the previous act
 frame turned to face the drawer. `noise` adds sensor and camera noise to each (e.g. 3 mm on the handle position,
 0.002 rad on the joint angles).
 
-`residual` is `enabled: false`: the policy's 5 outputs are the action. (With it on, an older v9d/v10 option, a
-scripted controller's command is added to the policy's output and appears in the observation, which then has 56
-numbers.)
-
 ### `reward`: how each step is scored
 
 `weights` sets the size of every reward and penalty term; the formulas are in

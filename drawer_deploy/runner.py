@@ -1,7 +1,7 @@
 """The deploy loop: measured arm state + vision -> agent -> shared controller -> robot.
 
     read joints -> kinematic twin -> drawer state (vision) -> safety verdict
-      -> action (policy / scripted fallback / probe) -> controller -> joint step -> robot
+      -> action (policy / probe) -> controller -> joint step -> robot
 
 One ``DeployRunner.run()`` is one attempt.  It can be limited to a *stage* (approach only,
 grasp only) for step-by-step testing on the real arm, slowed down with ``speed_scale``, and

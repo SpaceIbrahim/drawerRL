@@ -4,7 +4,7 @@ The entry points of the project: build and look at the world, train a policy, an
 Run everything from the project root with the project's Python, e.g.:
 
 ```bash
-.venv/bin/python scripts/scripted_demo.py --viewer
+.venv/bin/python scripts/build_scene.py --view
 ```
 
 ## At a glance
@@ -12,15 +12,13 @@ Run everything from the project root with the project's Python, e.g.:
 | Script | What it's for | Typical command |
 |---|---|---|
 | [`build_scene.py`](#build_scenepy) | Look at the simulated world | `scripts/build_scene.py --view` |
-| [`scripted_demo.py`](#scripted_demopy) | Watch a hand-written grasp-and-pull (no AI) | `scripts/scripted_demo.py --viewer` |
 | [`build_placement_map.py`](#build_placement_mappy) | Rebuild the arm map after a setup change (3 min) | `scripts/build_placement_map.py` |
 | [`train.py`](#trainpy) | Train a policy (2.5 M steps, about 3.3 h; `--resume` continues a run) | `scripts/train.py --name my_run` |
 | [`evaluate.py`](#evaluatepy) | Run a trained policy, watch it, count successes | `scripts/evaluate.py runs/<run> --which best --viewer` |
 
 ```mermaid
 flowchart LR
-    B[build_scene.py<br/>look at the world] --> S[scripted_demo.py<br/>task is possible?]
-    S --> C[build_placement_map.py<br/>only after setup changes]
+    B[build_scene.py<br/>look at the world] --> C[build_placement_map.py<br/>only after setup changes]
     C --> T[train.py<br/>train a policy]
     T --> E[evaluate.py<br/>watch + measure it]
 ```
@@ -39,19 +37,6 @@ Builds the world (table, robot mount, Gen3 Lite, cabinet) from `configs/` and ei
 * `--set ...` shows the world with a changed setting, e.g. `--set drawer.top_drawer.front_height=0.135`.
 
 **Use it** to check that a config change looks right before training.
-
-## `scripted_demo.py`
-
-Runs the hand-written controller from [`drawer_rl/scripted.py`](../drawer_rl/README.md#scriptedpy): approach,
-insert, grasp, pull, hold. There's no neural network involved, and the trained policy does not use it. It prints the phase, grasp state and drawer opening
-every 10 steps, then the final result.
-
-* `--viewer`: watch it live in 3D, in real time. The window stays open at the end until you close it.
-* `--video file.mp4`: save a video instead.
-* `--offset 0.08 0 0`: move the drawer (x y z in metres); `--seed N`: a different random setup.
-
-**Use it** as a physics sanity check. If this succeeds, the simulation allows the task, so a policy that fails has
-a learning problem, not a broken world.
 
 ## `build_placement_map.py`
 

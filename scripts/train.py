@@ -28,8 +28,7 @@ v9 keys (time-capped training, docs/v9_generalisation.md):
     learning_rate: [[f, lr], ...]
     gate: {open_success, hold_success, max_lag, min_episodes}   v9b: a success-gated clock (drawer_rl/schedules.py)
     gated: {reward_weights: ..., curriculum: ...}                ... the same lists, over that clock instead
-  sac_options: {entropy_in_target, actor_warmup_steps, ent_coef_max, residual_l2, explore_from_policy,
-                zero_init_actor, init_log_std}            v9d: drawer_rl/sac_variants.py SACv9d (residual RL)
+  sac_options: {entropy_in_target, ent_coef_max}   drawer_rl/sac_variants.py SACv9d
   eval_select: success              best model = highest evaluation SUCCESS rate (then return), not return alone
   eval_select: clean_success        v10-nobase: ... by openings with drawer-face contact <= clean_face_N (5 N) first
   replay_buffer_every: 2_000_000    save the replay buffer this often, overwriting one file (it is ~0.4 GB / 1 M)
@@ -59,12 +58,12 @@ from drawer_rl.env import DrawerEnv  # noqa: E402
 from drawer_rl.schedules import SuccessGate, TimeBudget, WallClockSchedule, piecewise  # noqa: E402
 
 ALGOS = {"SAC": SAC, "PPO": PPO, "TD3": TD3}
-INFO_KEYS = ("opening", "dist", "grasped", "bad_contact", "handle_force_perp", "max_torque_frac", "near_handle_start", "torque_reflex", "torque_abort", "joint_limit_abort", "pregrasp_start", "residual_abs",
+INFO_KEYS = ("opening", "dist", "grasped", "bad_contact", "handle_force_perp", "max_torque_frac", "near_handle_start", "torque_reflex", "torque_abort", "joint_limit_abort", "pregrasp_start",
              "face_force", "face_touch")
 
 
 def algo_class(name: str, tcfg: dict):
-    """v9d: ``sac_options`` (entropy_in_target, actor_warmup_steps, ent_coef_max) selects drawer_rl.sac_variants.SACv9d;
+    """``sac_options`` (entropy_in_target, ent_coef_max) selects drawer_rl.sac_variants.SACv9d;
     the saved model still loads with plain SAC.load for evaluation and deployment."""
     if name == "SAC" and tcfg.get("sac_options"):
         from drawer_rl.sac_variants import SACv9d
@@ -488,21 +487,12 @@ def build_algo(name, tcfg, env, run_dir, device, seed, budget: TimeBudget | None
     elif isinstance(lr, dict) and "linear" in lr:        # {linear: [start, end]}: decays over the run (SB3 progress 1 -> 0)
         a, b = (float(x) for x in lr["linear"])
         hp["learning_rate"] = lambda progress, a=a, b=b: b + (a - b) * progress
-    demos = tcfg.get("demos") or {}
-    if demos.get("path") and name in ("SAC", "TD3"):       # v9c: scripted demonstrations in every batch (RLPD-style)
-        from drawer_rl.config import resolve_path
-        from drawer_rl.demos import DemoMixReplayBuffer
-        path = resolve_path(demos["path"])
-        if not Path(path).exists():
-            raise FileNotFoundError(f"demonstrations {path} not found -- make them with scripts/make_demos.py")
-        hp["replay_buffer_class"] = DemoMixReplayBuffer
-        hp["replay_buffer_kwargs"] = {"demo_path": str(path), "demo_fraction": float(demos.get("fraction", 0.5))}
     if name == "TD3":
         std = hp.pop("action_noise_std")
         n = env.action_space.shape[0]
         hp["action_noise"] = NormalActionNoise(np.zeros(n), std * np.ones(n))
     if name == "SAC" and tcfg.get("sac_options"):
-        hp.update({k: v for k, v in tcfg["sac_options"].items() if k not in ("zero_init_actor", "init_log_std")})
+        hp.update({k: v for k, v in tcfg["sac_options"].items() if k in ("entropy_in_target", "ent_coef_max")})
     return algo_class(name, tcfg)("MlpPolicy", env, verbose=1, seed=seed, device=device,
                                   tensorboard_log=str(run_dir / "tb"), **hp)
 
@@ -631,10 +621,6 @@ def main():
                 print(f"Entropy coefficient carried over: {float(model.log_ent_coef.exp()):.3f}")
     else:
         model = build_algo(algo, tcfg, env, run_dir, tcfg["device"], seed, budget)
-        if (env_cfg["task"].get("residual") or {}).get("enabled") and hasattr(model, "zero_init_actor_mean") \
-                and (tcfg.get("sac_options") or {}).get("zero_init_actor", True):
-            model.zero_init_actor_mean(float((tcfg.get("sac_options") or {}).get("init_log_std", -2.0)))
-            print("Residual policy: actor mean initialised to zero")
 
     every = max(1, tcfg["eval_every"] // n_envs)
     extra = []

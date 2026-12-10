@@ -1,7 +1,7 @@
 """Hand-written reach -> grasp -> pull controller.
 
 Not a learned policy: used as a physics sanity check (can the drawer be opened
-at all in a given setup?) by the tests, scripts/scripted_demo.py and the
+at all in a given setup?) by the tests and the
 reachability checker.  It reads ground-truth state from the env.
 """
 from __future__ import annotations
@@ -22,13 +22,8 @@ def run_scripted(env, seed=0, options=None, pull_lead=0.02, close_gripper=True, 
                   except along the drawer axis (audit: a stiff hold wedged the handle with 20-40 N of side
                   load; compliant ~6 N).  Default: on with velocity actuation (v8), off otherwise.
     """
-    raw = getattr(env, "raw_actions", None)            # v9d residual envs: execute these actions as they are
-    if raw is None:
-        return _run_scripted(env, seed, options, pull_lead, close_gripper, steps, hold_extra, on_step, speed_gain,
-                             pull_speed, compliant)
-    with raw():
-        return _run_scripted(env, seed, options, pull_lead, close_gripper, steps, hold_extra, on_step, speed_gain,
-                             pull_speed, compliant)
+    return _run_scripted(env, seed, options, pull_lead, close_gripper, steps, hold_extra, on_step, speed_gain,
+                         pull_speed, compliant)
 
 
 def _run_scripted(env, seed, options, pull_lead, close_gripper, steps, hold_extra, on_step, speed_gain, pull_speed,

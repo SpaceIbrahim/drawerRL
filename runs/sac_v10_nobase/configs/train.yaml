@@ -24,12 +24,7 @@ env_overrides: []
 ent_coef_min: 0.01
 sac_options:
   entropy_in_target: false
-  actor_warmup_steps: 0
   ent_coef_max: 0.3
-  zero_init_actor: false
-  init_log_std: -2.0
-  explore_from_policy: false
-  residual_l2: 0.0
 curriculum:
   start_near_handle_prob: 0.3
   near_handle_dist_m:

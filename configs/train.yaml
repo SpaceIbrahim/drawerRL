@@ -6,8 +6,7 @@
 #   .venv/bin/python scripts/evaluate.py runs/my_run --which best --episodes 100
 #   .venv/bin/tensorboard --logdir runs
 #
-# Plain SAC from scratch (no scripted controller in the action or the observation, task.yaml residual.enabled
-# false), from the Kinova Home pose, drawer handle 55-70 cm out, +-20 cm sideways, yaw +-30 deg, height +-2 cm.
+# Plain SAC from scratch, from the Kinova Home pose, drawer handle 55-70 cm out, +-20 cm sideways, yaw +-30 deg, height +-2 cm.
 #   * 2.5 M environment steps (total_timesteps), about 3.3 h on our laptop (RTX 3060), 5 parallel environments.
 #     The best model was saved at 2.4 M steps (90 % of 100 evaluation drawers from Home).
 #   * 30 % of training episodes start with the open gripper 0-3 cm in front of the bar, so the policy finds the
@@ -56,13 +55,7 @@ ent_coef_min: 0.01                      # v8 run 1's entropy coefficient collaps
 
 sac_options:                            # v9d: drawer_rl/sac_variants.py SACv9d (saved models load with SAC.load)
   entropy_in_target: false              # SACLite: alpha * log pi only in the actor loss, not in the TD target
-  actor_warmup_steps: 0
   ent_coef_max: 0.3                     # sac_v9c's coefficient tripled to 0.68
-  zero_init_actor: false                # SB3's usual initialisation
-  init_log_std: -2.0                    # (only used with zero_init_actor)
-  explore_from_policy: false            # random actions for the first learning_starts steps
-  residual_l2: 0.0                      # 0: it is applied to the whole action, so without a base it
-                                        #   would pull the policy toward "do not move"
 
 curriculum:                             # static training-only settings (the schedule below changes the probabilities)
   start_near_handle_prob: 0.3           # the open gripper starts 0-3 cm in front of the bar

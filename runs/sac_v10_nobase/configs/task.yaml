@@ -78,15 +78,6 @@ episode:
     seconds: 1.0
   joint_margin_abort_deg: 5.0
   abort_penalty: 250.0
-residual:
-  enabled: false
-  scale: 0.5
-  base:
-    keep_direction: true
-    grasp_depth_m: 0.0
-    pull_brake_m: 0.05
-    approach_brake_m: 0.25
-    approach_timeout: 140
 observation:
   include:
   - joint_pos
@@ -103,8 +94,6 @@ observation:
   - handle_in_tcp
   - axis_in_tcp
   - last_action
-  - base_action
-  - base_phase
   noise:
     joint_pos: 0.002
     joint_vel: 0.02

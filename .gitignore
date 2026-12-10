@@ -32,7 +32,6 @@
 !/scripts/train.py
 !/scripts/evaluate.py
 !/scripts/build_scene.py
-!/scripts/scripted_demo.py
 !/scripts/build_placement_map.py
 !/scripts/real/
 /scripts/real/*
@@ -83,3 +82,6 @@
 __pycache__/
 *.pyc
 *.bak*
+
+# Figures and graphs used in the README
+!/media/

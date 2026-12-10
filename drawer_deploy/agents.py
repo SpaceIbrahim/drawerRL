@@ -1,4 +1,4 @@
-"""Things that decide the next action: the trained policy, a scripted fallback, a probe.
+"""Things that decide the next action: the trained policy, or a probe that tests the arm and controller.
 
 All agents see the same *state dict* (robot base frame; built by the deploy loop from
 measured joints + the vision pipeline) and return a normalised action in [-1, 1] with the
@@ -13,7 +13,6 @@ from pathlib import Path
 import numpy as np
 
 from drawer_rl.config import load_env_config, load_yaml
-from drawer_rl.base_controller import ScriptedBase
 from drawer_rl.env import build_observation
 
 STATE_KEYS = ("joint_pos", "joint_vel", "gripper_pos", "tcp_pos", "tcp_rot", "handle_pos", "drawer_axis",
@@ -65,19 +64,9 @@ class PolicyAgent(Agent):
         elif self.env_cfg and load_yaml(run / "configs/train.yaml").get("normalize_obs"):
             raise FileNotFoundError(f"{vn} missing: the policy was trained with observation normalisation")
         self.last_action = np.zeros(self.n_act, np.float32)
-        # v9d residual policies: the action sent is base controller + scale x policy output, the base reading the
-        # same state dict (drawer_rl/base_controller.py), exactly as in training (DrawerEnv.compose_action)
-        rcfg = self.env_cfg["task"].get("residual") or {}
-        self.base = ScriptedBase(self.env_cfg["task"], rcfg.get("base")) if rcfg.get("enabled") else None
-        self.residual_scale = float(rcfg.get("scale", 0.5))
 
     def reset(self) -> None:
         self.last_action = np.zeros(self.n_act, np.float32)
-        if self.base is not None:
-            self.base.reset()
-
-    def status(self) -> str:
-        return f"base:{self.base.phase}" if self.base is not None else ""
 
     def observation(self, state: dict) -> np.ndarray:
         obs = build_observation(state, self.include, self.last_action)
@@ -89,139 +78,9 @@ class PolicyAgent(Agent):
         return obs.astype(np.float32)
 
     def act(self, state: dict) -> np.ndarray:
-        if self.base is None:
-            a, _ = self.model.predict(self.observation(state), deterministic=True)
-            self.last_action = np.asarray(a, np.float32)
-            return self.last_action.copy()
-        s = dict(state)
-        base = self.base.act(s)                        # once per control step, like the training env
-        s["base_action"], s["base_phase"] = base, self.base.phase_onehot()
-        a, _ = self.model.predict(self.observation(s), deterministic=True)
-        self.last_action = np.clip(np.asarray(a, np.float32), -1.0, 1.0)
-        return np.clip(base + self.residual_scale * self.last_action, -1.0, 1.0).astype(np.float32)
-
-
-# ------------------------------------------------------------------------- scripted
-class ScriptedAgent(Agent):
-    """Hand-written, vision-guided fallback: approach -> insert -> grasp -> pull -> hold.
-
-    It is the contingency if the learned policy does not transfer, and the baseline to compare
-    it against.  It is deliberately *compliant*: once the fingers are on the handle it only
-    commands motion along the drawer axis and keeps pulling its own target back onto the hand
-    in every other direction, so it does not load the handle sideways.
-    """
-    name = "scripted"
-
-    def __init__(self, env_cfg: dict, cfg: dict | None = None):
-        c = {"standoff": 0.06, "approach_tol": 0.008, "yaw_tol_deg": 2.5, "insert_speed": 0.5, "insert_tol": 0.004,
-             "insert_timeout_s": 3.0, "grasp_depth": 0.0, "grasp_wait_s": 1.2, "pull_speed": 0.7,
-             "extra_opening": 0.02, "lost_grasp_below": 0.015, "max_retries": 2}
-        cc = env_cfg["task"]["control"]
-        # v8 velocity actuation: every action is a SPEED command (feedforward), so the agent steers with a
-        # proportional gain instead of "reach the goal in one step", waits for the slower real gripper and
-        # relaxes with zero net speed (see _relax_action).
-        self.velocity = cc.get("actuation", "position") == "velocity"
-        if self.velocity:       # v8 defaults; explicit cfg values still win
-            gms = cc.get("gripper_max_speed")
-            c.update({"speed_gain": 3.0, "pull_speed": 0.4, "grasp_wait_s": (1.0 / gms + 0.3) if gms else 2.5,
-                      "insert_timeout_s": 4.0})
-        c.update(cfg or {})
-        self.c = c
-        self.kp = float(cc.get("velocity_kp", 2.0))
-        self.step, self.rot_step = cc["ee_max_step"], cc.get("ee_max_rot_step", 0.05)
-        self.has_yaw = cc["ee_rotation_actions"] == "yaw"
-        self.n_act = 3 + (1 if self.has_yaw else 0) + 1
-        self.dt = 1.0 / cc["frequency_hz"]
-        self.target_opening = env_cfg["task"]["episode"]["success_opening"]
-        self.reset()
-
-    def reset(self) -> None:
-        self.phase, self.t_phase, self.retries = "approach", 0, 0
-        self._blocked, self._last_dist = 0, np.inf
-
-    def status(self) -> str:
-        return self.phase
-
-    def _go(self, phase):
-        self.phase, self.t_phase = phase, 0
-        self._blocked, self._last_dist = 0, np.inf
-
-    def act(self, s: dict) -> np.ndarray:
-        c = self.c
-        tcp, handle, axis = s["tcp_pos"], s["handle_pos"], s["drawer_axis"]
-        lead = s["target_lead"]
-        a = np.zeros(self.n_act, np.float32)
-        grip = 1.0
-        self.t_phase += 1
-        task_yaw = float(s.get("task_yaw", 0.0) or 0.0)         # v9: actions and the gripper yaw are task-frame
-        want_yaw = float(np.arctan2(-axis[1], -axis[0])) - task_yaw   # gripper points into the drawer
-        want_yaw = (want_yaw + np.pi) % (2 * np.pi) - np.pi
-        yaw_err = want_yaw - float(s["target_yaw"])
-        if self.velocity:
-            # zero net speed: the controller's feedback (kp x lead) is cancelled and the lead decays
-            relax = -self.kp * self.dt * lead / self.step
-            k = c["speed_gain"] * self.dt
-        else:
-            relax = -lead / self.step                           # action that pulls the target back onto the hand
-            k = 1.0
-
-        def toward(goal, speed=1.0):
-            if self.velocity:   # speed = speed_gain x distance; cancelling the lead stops the controller's own
-                #                 feedback from integrating into an overshoot
-                return np.clip(k * (goal - tcp) / self.step + relax, -speed, speed)
-            return np.clip(k * (goal - tcp) / self.step, -speed, speed)
-
-        if self.phase == "approach":                            # line up in front of the handle
-            goal = handle + axis * c["standoff"]
-            a[:3] = toward(goal)
-            if np.linalg.norm(goal - tcp) < c["approach_tol"] and abs(np.degrees(yaw_err)) < c["yaw_tol_deg"]:
-                self._go("insert")
-        elif self.phase == "insert":                            # straight in along the drawer axis
-            goal = handle + axis * c["grasp_depth"]
-            a[:3] = toward(goal, c["insert_speed"])
-            # blocked (fingertips on the drawer face) = the hand stops getting closer.  Position actuation:
-            # the target runs ahead of the hand.  Velocity actuation: the distance stops shrinking.
-            dist = float(np.linalg.norm(goal - tcp))
-            if self.velocity:
-                self._blocked = self._blocked + 1 if dist > self._last_dist - 0.0005 else 0
-                self._last_dist = dist
-            else:
-                self._blocked = self._blocked + 1 if float(lead @ -axis) > 0.6 * 1.5 * self.step else 0
-            if np.linalg.norm(goal - tcp) < c["insert_tol"] or self._blocked > 4 \
-                    or self.t_phase * self.dt > c["insert_timeout_s"]:
-                self._go("grasp")
-        elif self.phase == "grasp":                             # close; stay limp so the fingers centre the hand
-            grip, a[:3] = -1.0, np.clip(relax, -1, 1)
-            if self.t_phase * self.dt > c["grasp_wait_s"]:
-                self._go("pull")
-        elif self.phase in ("pull", "hold"):
-            grip = -1.0
-            if s["gripper_pos"] < c["lost_grasp_below"] and s["drawer_opening"] < self.target_opening:
-                # fully closed fingers = nothing between them: the handle slipped out
-                if self.retries < c["max_retries"]:
-                    self.retries += 1
-                    self._go("approach")
-                    grip = 1.0
-                else:
-                    self._go("failed")
-            else:
-                along = c["pull_speed"] if (self.phase == "pull" and
-                                            s["drawer_opening"] < self.target_opening + c["extra_opening"]) else 0.0
-                if self.phase == "pull" and along == 0.0:
-                    self._go("hold")
-                # motion only along the drawer axis; everything across it is relaxed
-                relax_perp = relax - axis * float(relax @ axis)
-                a[:3] = np.clip(relax_perp + axis * along, -1, 1)
-        else:                                                   # failed: stand still, gripper open
-            a[:3] = np.clip(relax, -1, 1)
-        if self.has_yaw:
-            holding = self.velocity and self.phase in ("grasp", "pull", "hold")
-            a[3] = 0.0 if holding else float(np.clip(k * yaw_err / self.rot_step, -1, 1))
-        if task_yaw:                                            # base-frame motion -> task-frame action
-            c, s_ = np.cos(task_yaw), np.sin(task_yaw)
-            a[:3] = np.clip(np.array([[c, s_, 0.0], [-s_, c, 0.0], [0.0, 0.0, 1.0]]) @ a[:3], -1, 1)
-        a[-1] = grip
-        return a
+        a, _ = self.model.predict(self.observation(state), deterministic=True)
+        self.last_action = np.asarray(a, np.float32)
+        return self.last_action.copy()
 
 
 # ---------------------------------------------------------------------------- probe

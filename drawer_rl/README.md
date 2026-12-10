@@ -19,12 +19,10 @@ how its actions move the arm, and how each step is scored.
 | [`kinematics.py`](#kinematicspy) | Maths | Rotation helpers and inverse kinematics |
 | `placement.py` | **v9 placements** | The drawer anywhere on the table: (bearing, distance, yaw, height) ↔ cabinet pose, the arm map, table fit, sampling |
 | `schedules.py` | Time-capped training | Wall-clock time budget and schedules over the fraction of it used |
-| `base_controller.py` | v9d base controller | A scripted reach → insert → grasp → pull for the older residual setup (`task.yaml` `residual`); **off for the included policy** |
-| `sac_variants.py` | SAC options | SAC without the entropy term in the critic target and with the entropy weight capped (`train.yaml` `sac_options`); the residual-only options are off |
-| `demos.py` | v9c demonstrations | Records scripted episodes and mixes them into SAC batches |
+| `sac_variants.py` | SAC options | SAC without the entropy term in the critic target and with the entropy weight capped (`train.yaml` `sac_options`) |
 | [`placement_map.py`](#placement_mappy) | Placement map (v6-v8) | Which drawer positions around one spot the arm can open; sampling only those |
 | [`reachability.py`](#reachabilitypy) | Feasibility checker | Tests whether the arm can physically open the drawer at a given placement |
-| [`scripted.py`](#scriptedpy) | Hand-written controller | Reach → grasp → pull without any learning, as a physics sanity check |
+| [`scripted.py`](#scriptedpy) | Feasibility check | A fixed reach → grasp → pull used only by the reachability checker, to confirm a placement can physically be opened |
 | [`config.py`](#configpy) | Config loader | Loads the YAML files and applies `--set` overrides |
 | `__init__.py` | Package marker | Empty; makes `drawer_rl` importable (`from drawer_rl.env import DrawerEnv`) |
 
@@ -306,8 +304,8 @@ same controller. Under v8 it "goes compliant" once it grips: it stops pushing ex
 drops the sideways handle load from ~40 N to 2–6 N.
 
 **Why it exists:** if this controller can open the drawer, the physics allows the task, so a failing policy is a
-learning problem rather than a broken simulation. It's used by the reachability checker, by
-`scripts/scripted_demo.py` (watch it with `--viewer`) and as the deploy loop's fallback agent.
+learning problem rather than a broken simulation. It's used only by the reachability checker when the arm map is
+built (`scripts/build_placement_map.py`); the policy never uses it, in training or on the real arm.
 
 ---
 
@@ -337,8 +335,3 @@ for _ in range(300):
     env.render()
 ```
 
-Run the hand-written controller in the viewer:
-
-```bash
-.venv/bin/python scripts/scripted_demo.py --viewer
-```

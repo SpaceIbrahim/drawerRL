@@ -141,26 +141,6 @@ episode:
   # sac_v9c's critic charged ~2.4 more per step and the abort became the cheaper exit (docs/v9c_research.md).
   abort_penalty: 250.0
 
-# v9d residual RL (drawer_rl/base_controller.py): the action sent to the controller is
-#   clip(base_action + scale * policy_action, -1, 1)
-# where the base is the scripted reach -> insert -> grasp -> pull controller reading the same camera-model state the
-# policy observes (77.5 % on its own over 200 test drawers).  The deploy PolicyAgent composes it the same way.
-# OFF for the included policy (runs/sac_v10_nobase): the policy sends the whole action itself, and the base's
-# action / phase are dropped from the observation (47 numbers instead of 56).
-residual:
-  enabled: false
-  scale: 0.5               # the policy can move the action by up to +/- 0.5 (of the full range) around the base
-  base:                     # ScriptedBase overrides (standoff_m, pull_speed, regrasp_dist_m, ...); defaults = scripted.py
-    keep_direction: true    # v10: long moves from the start pose go straight to the handle (not diagonal)
-    grasp_depth_m: 0.0      # v10: close on the bar's centre.  (-0.005, 5 mm in front, lowered the median contact peak
-                            #   but slipped more on heavy drawers, and the re-grasps made the worst hits harder: 86.5 % vs
-                            #   92 % on the training ranges below, 90th-percentile peak 198 vs 175 N; docs/v10.md)
-    pull_brake_m: 0.05      # v10: slow the pull over the last 5 cm (the lagging arm over-pulled 17 -> 22-25 cm)
-    approach_brake_m: 0.25  # v10: slow down within ~25 cm of the stand-off point (the lagging arm coasted into the bar)
-    approach_timeout: 140   # v10: steps (7 s) for the longer, braked approach from Home (v9d: 80 from pre-grasp)
-    # base alone on 120 v10 drawers from Kinova Home: 52.5 % -> 81 % with these three (docs/v10.md); with the
-    # training ranges below (grip, drawer friction, camera lag): 92 % of 200 drawers = where the policy starts
-
 observation:
   # All positions are in the robot base frame.  On the real robot the drawer
   # quantities come from the ZED 2 pipeline, the rest from Kortex feedback.
@@ -171,7 +151,7 @@ observation:
   # handle_in_tcp / axis_in_tcp: the handle and the drawer axis as the gripper sees them (47-D in total).
   include: [joint_pos, joint_vel, gripper_pos, tcp_pos, tcp_rot6d, handle_pos,
             handle_to_tcp, drawer_axis, drawer_opening, target_lead, target_yaw, handle_in_tcp, axis_in_tcp,
-            last_action, base_action, base_phase]   # v9d: + the base controller's action and phase (56-D)
+            last_action]
   noise:                    # gaussian std added to each group (0 = off); ~ real sensor / vision noise
     joint_pos: 0.002        # rad
     joint_vel: 0.02         # rad/s
@@ -284,8 +264,8 @@ randomization:
   # deploy_dist_m); the policy does the last approach, the grasp and the pull.  sac_v9b reached far handles in only
   # 7 % of attempts but opened 62 % of them when started at the handle (the motion-planner + RL split of MoPA-RL /
   # MOSART, docs/v9c.md).  start_mode: fixed = the start pose 40 cm out (v1-v9b).
-  # v10: fixed -- every episode starts at Home (robot.start_qpos, start_turn_to_drawer false); the residual policy
-  # and the base controller do the approach too.
+  # v10: fixed -- every episode starts at Home (robot.start_qpos, start_turn_to_drawer false); the policy does
+  # the approach too.
   start_mode: fixed
   pregrasp:
     dist_m: [0.04, 0.10]
